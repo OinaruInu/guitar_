@@ -1,4 +1,4 @@
-import { analyze, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT } from './engine.js';
+import { analyze, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT, QUALITIES, normalizeQual } from './engine.js';
 import { diagramSVG, capoRanking } from './chords.js';
 
 const $ = (id) => document.getElementById(id);
@@ -458,24 +458,90 @@ function saveQuiet() { saveSong(true); }
 
 // ---------- editor ----------
 let editRange = null;
+function editNames() { return viewFlats() ? NOTE_FLAT : NOTE_SHARP; }
+function readEditChord() {
+  const tok = $('editInput').value.trim().split(/\s+/)[0] || '';
+  const p = parseChord(tok);
+  if (!p) return { root: 0, qual: '', bass: null, ok: false };
+  return { root: p.root, qual: normalizeQual(p.qual), bass: p.bass, ok: true };
+}
+function formatEditChord(p) {
+  const names = editNames();
+  let s = names[p.root] + (p.qual || '');
+  if (p.bass !== null && p.bass !== undefined && p.bass !== p.root) s += '/' + names[p.bass];
+  return s;
+}
+function highlightEdit() {
+  const p = readEditChord();
+  document.querySelectorAll('#editRoots button').forEach(b => b.classList.toggle('on', p.ok && +b.dataset.pc === p.root));
+  document.querySelectorAll('#editQuals button').forEach(b => b.classList.toggle('on', p.ok && b.dataset.q === p.qual));
+  const sel = $('editBass');
+  if (sel) sel.value = p.ok && p.bass !== null ? String(p.bass) : '';
+}
+function rewriteEdit(mut) {
+  const toks = $('editInput').value.trim().split(/\s+/).filter(Boolean);
+  const next = mut(readEditChord());
+  if (!toks.length) toks.push(formatEditChord(next));
+  else toks[0] = formatEditChord(next);
+  $('editInput').value = toks.join(' ');
+  highlightEdit();
+}
+function paintEditSelectors() {
+  const names = editNames();
+  const roots = $('editRoots');
+  roots.innerHTML = '';
+  names.forEach((n, pc) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = n;
+    b.dataset.pc = String(pc);
+    b.onclick = () => rewriteEdit(p => ({ root: pc, qual: p.qual, bass: p.bass }));
+    roots.appendChild(b);
+  });
+  const quals = $('editQuals');
+  quals.innerHTML = '';
+  for (const q of QUALITIES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = q.id === '' ? 'maj' : q.id;
+    b.dataset.q = q.id;
+    b.onclick = () => rewriteEdit(p => ({ root: p.root, qual: q.id, bass: p.bass }));
+    quals.appendChild(b);
+  }
+  const sel = $('editBass');
+  sel.innerHTML = '<option value="">なし</option>' + names.map((n, pc) => `<option value="${pc}">${n}</option>`).join('');
+  sel.onchange = () => {
+    const v = sel.value;
+    rewriteEdit(p => ({ root: p.root, qual: p.qual, bass: v === '' ? null : +v }));
+  };
+  highlightEdit();
+}
 function openEditor(b0, b1) {
   editRange = [b0, b1];
   const lab = song.labels[b0];
   $('editInput').value = lab === 'N' ? 'N' : show(lab);
   $('editInfo').textContent = `${fmtTime(song.bounds[b0])}〜${fmtTime(song.bounds[b1])}（${b1 - b0}拍）`;
+  paintEditSelectors();
   // chips: chords in song + diatonic of displayed key
   const used = [];
   for (const l of song.labels) { if (l === 'N') continue; const s = show(l); if (!used.includes(s)) used.push(s); }
   const k = ((song.key.tonic + shift()) % 12 + 12) % 12;
-  const fl = viewFlats(), names = fl ? NOTE_FLAT : NOTE_SHARP;
+  const names = editNames();
   const dia = song.key.mode === 'major'
     ? [[0, ''], [2, 'm'], [4, 'm'], [5, ''], [7, ''], [9, 'm'], [7, '7']]
     : [[0, 'm'], [3, ''], [5, 'm'], [7, ''], [7, '7'], [8, ''], [10, '']];
   dia.forEach(([iv, q]) => { const s = names[(k + iv) % 12] + q; if (!used.includes(s)) used.push(s); });
   $('editChips').innerHTML = '';
-  used.forEach(s => { const b = document.createElement('button'); b.textContent = s; b.onclick = () => { $('editInput').value = s; }; $('editChips').appendChild(b); });
+  used.forEach(s => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = s;
+    b.onclick = () => { $('editInput').value = s; highlightEdit(); };
+    $('editChips').appendChild(b);
+  });
   $('editModal').hidden = false;
 }
+$('editInput').addEventListener('input', () => { if (!$('editModal').hidden) highlightEdit(); });
 $('editCancel').onclick = () => $('editModal').hidden = true;
 $('editPlay').onclick = () => { $('editModal').hidden = true; seek(song.bounds[editRange[0]]); };
 $('editOk').onclick = () => {

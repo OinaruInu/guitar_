@@ -122,6 +122,15 @@
     <p class="sub" id="editInfo"></p>
     <input id="editInput" autocomplete="off" autocapitalize="off" spellcheck="false">
     <p class="hint">スペース区切りで複数入力すると拍を等分します（例: <code>Am G</code>）。<code>N</code> = コードなし</p>
+    <p class="editlbl">ルート</p>
+    <div id="editRoots" class="chips"></div>
+    <p class="editlbl">種類</p>
+    <div id="editQuals" class="chips"></div>
+    <div class="ctl">
+      <span class="lbl">ベース</span>
+      <select id="editBass" aria-label="ベース音"></select>
+      <span class="sub">なし = ルートと同じ</span>
+    </div>
     <div id="editChips" class="chips"></div>
     <div class="row">
       <button id="editPlay" class="ghost">▶ ここから再生</button>
