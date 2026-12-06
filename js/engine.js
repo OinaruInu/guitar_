@@ -4,14 +4,25 @@
 export const NOTE_SHARP = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 export const NOTE_FLAT  = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
 
+// Rarer qualities carry a more negative prior so they win only when the
+// extra tone is actually in the spectrum. Indices 0–6 stay stable: diatonic
+// and key refinement refer to them by number.
 export const QUALITIES = [
-  { id: '',     iv: [0,4,7],    w: [1,1,1],        prior: 0 },
-  { id: 'm',    iv: [0,3,7],    w: [1,1,1],        prior: 0 },
-  { id: '7',    iv: [0,4,7,10], w: [1,1,0.8,0.8],  prior: -0.03 },
-  { id: 'M7',   iv: [0,4,7,11], w: [1,1,0.8,0.8],  prior: -0.035 },
-  { id: 'm7',   iv: [0,3,7,10], w: [1,1,0.8,0.8],  prior: -0.03 },
-  { id: 'sus4', iv: [0,5,7],    w: [1,1,1],        prior: -0.04 },
-  { id: 'sus2', iv: [0,2,7],    w: [1,1,1],        prior: -0.05 },
+  { id: '',      iv: [0,4,7],       w: [1,1,1],           prior: 0 },
+  { id: 'm',     iv: [0,3,7],       w: [1,1,1],           prior: 0 },
+  { id: '7',     iv: [0,4,7,10],    w: [1,1,0.8,0.8],     prior: -0.03 },
+  { id: 'M7',    iv: [0,4,7,11],    w: [1,1,0.8,0.8],     prior: -0.035 },
+  { id: 'm7',    iv: [0,3,7,10],    w: [1,1,0.8,0.8],     prior: -0.03 },
+  { id: 'sus4',  iv: [0,5,7],       w: [1,1,1],           prior: -0.04 },
+  { id: 'sus2',  iv: [0,2,7],       w: [1,1,1],           prior: -0.05 },
+  { id: '6',     iv: [0,4,7,9],     w: [1,1,0.85,0.8],    prior: -0.032 },
+  { id: 'm6',    iv: [0,3,7,9],     w: [1,1,0.85,0.8],    prior: -0.035 },
+  { id: 'add9',  iv: [0,4,7,2],     w: [1,1,0.9,0.8],     prior: -0.028 },
+  { id: '7sus4', iv: [0,5,7,10],    w: [1,1,0.9,0.62],    prior: -0.07 },
+  { id: 'dim',   iv: [0,3,6],       w: [1,1,1],           prior: -0.085 },
+  { id: 'aug',   iv: [0,4,8],       w: [1,1,1],           prior: -0.095 },
+  { id: 'm7-5',  iv: [0,3,6,10],    w: [1,1,0.9,0.7],     prior: -0.075 },
+  { id: 'dim7',  iv: [0,3,6,9],     w: [1,1,1,1],         prior: -0.095 },
 ];
 
 // ---------- FFT ----------
@@ -293,18 +304,70 @@ export function useFlats(key) {
 }
 
 // ---------- Chord naming ----------
-export function chordName(root, qi, flats) {
-  return (flats ? NOTE_FLAT : NOTE_SHARP)[root] + QUALITIES[qi].id;
+// Canonical quality spelling. Unknown suffixes are returned unchanged so a
+// hand-typed symbol we don't model still transposes.
+export function normalizeQual(q) {
+  const s = String(q || '').replace(/\s+/g, '');
+  if (s === '') return '';
+  const rules = [
+    [/^m7\(b5\)$/i, 'm7-5'],
+    [/^m7\(♭5\)$/, 'm7-5'],
+    [/^m7[-b♭]5$/i, 'm7-5'],
+    [/^min7b5$/i, 'm7-5'],
+    [/^min7-5$/i, 'm7-5'],
+    [/^ø7?$/, 'm7-5'],
+    [/^dim7$/i, 'dim7'],
+    [/^°7$/, 'dim7'],
+    [/^o7$/i, 'dim7'],
+    [/^dim$/i, 'dim'],
+    [/^°$/, 'dim'],
+    [/^o$/i, 'dim'],
+    [/^aug$/i, 'aug'],
+    [/^\+$/, 'aug'],
+    [/^add9$/i, 'add9'],
+    [/^add2$/i, 'add9'],
+    [/^7sus4$/i, '7sus4'],
+    [/^sus47$/i, '7sus4'],
+    [/^sus4$/i, 'sus4'],
+    [/^sus2$/i, 'sus2'],
+    [/^maj7$/i, 'M7'],
+    [/^△7?$/, 'M7'],
+    [/^M7$/, 'M7'],
+    [/^min7$/i, 'm7'],
+    [/^-7$/, 'm7'],
+    [/^m7$/, 'm7'],
+    [/^maj6$/i, '6'],
+    [/^M6$/, '6'],
+    [/^6$/, '6'],
+    [/^min6$/i, 'm6'],
+    [/^-6$/, 'm6'],
+    [/^m6$/, 'm6'],
+    [/^min$/i, 'm'],
+    [/^-$/, 'm'],
+    [/^m$/, 'm'],
+    [/^7$/, '7'],
+  ];
+  for (const [re, id] of rules) if (re.test(s)) return id;
+  return s;
+}
+export function chordName(root, qi, flats, bass) {
+  const names = flats ? NOTE_FLAT : NOTE_SHARP;
+  let s = names[root] + QUALITIES[qi].id;
+  if (bass !== null && bass !== undefined && ((bass % 12) + 12) % 12 !== root) {
+    s += '/' + names[((bass % 12) + 12) % 12];
+  }
+  return s;
 }
 export function parseChord(label) {
   if (!label) return null;
-  const m = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/.exec(label.trim());
+  const m = /^([A-G])([#b♯♭]?)(.*?)(?:\/([A-G])([#b♯♭]?))?$/.exec(String(label).trim());
   if (!m) return null;
   const base = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
   const acc = s => (s === '#' || s === '♯') ? 1 : (s === 'b' || s === '♭') ? -1 : 0;
   const root = (base[m[1]] + acc(m[2]) + 12) % 12;
-  let qual = m[3] || '';
-  const bass = m[4] ? (base[m[4]] + acc(m[5]) + 12) % 12 : null;
+  const qual = normalizeQual(m[3] || '');
+  let bass = m[4] ? (base[m[4]] + acc(m[5]) + 12) % 12 : null;
+  if (bass === root) bass = null;
   return { root, qual, bass };
 }
 export function transposeChord(label, semis, flats) {
@@ -315,6 +378,56 @@ export function transposeChord(label, semis, flats) {
   let s = names[(p.root + semis + 120) % 12] + p.qual;
   if (p.bass !== null) s += '/' + names[(p.bass + semis + 120) % 12];
   return s;
+}
+
+// Bass degrees that may be written as a slash. Chord tones are the 3rd, 5th
+// and 7th (dim7's 7th is the diminished 7th). 10 and 11 are also accepted as
+// passing basses (Am/G, C/B) when they are not already chord tones.
+const SLASH_TONE = {
+  '': [4, 7], 'm': [3, 7], '7': [4, 7, 10], 'M7': [4, 7, 11], 'm7': [3, 7, 10],
+  'sus4': [5, 7], 'sus2': [2, 7], '6': [4, 7], 'm6': [3, 7], 'add9': [4, 7],
+  '7sus4': [5, 7, 10], 'dim': [3, 6], 'aug': [4, 8], 'm7-5': [3, 6, 10], 'dim7': [3, 6, 9],
+};
+// A non-root bass is emitted only when it clearly beats the root. Passing
+// tones (b7 / M7 that are not chord tones) need a wider margin than a 3rd or 5th.
+function pickSlash(root, qi, bb) {
+  let sum = 0, peak = 0, peakPc = 0;
+  for (let i = 0; i < 12; i++) {
+    sum += bb[i];
+    if (bb[i] > peak) { peak = bb[i]; peakPc = i; }
+  }
+  if (!(peak > 0) || !(sum > 0)) return null;
+  const rootE = bb[root];
+  if (rootE >= peak * 0.9) return null;
+  const iv = (peakPc - root + 12) % 12;
+  const tones = SLASH_TONE[QUALITIES[qi].id] || [];
+  const isTone = tones.indexOf(iv) >= 0;
+  const passing = !isTone && (iv === 10 || iv === 11);
+  if (!isTone && !passing) return null;
+  let second = 0;
+  for (let i = 0; i < 12; i++) if (i !== peakPc && bb[i] > second) second = bb[i];
+  const ratio = peak / (rootE + 1e-12);
+  const margin = peak / (second + 1e-12);
+  const share = peak / sum;
+  const minRatio = isTone ? 1.22 : 1.45;
+  const minMargin = isTone ? 1.12 : 1.22;
+  const minShare = isTone ? 0.30 : 0.38;
+  if (ratio < minRatio || margin < minMargin || share < minShare) return null;
+  return peakPc;
+}
+const QINDEX = {};
+QUALITIES.forEach((q, i) => { QINDEX[q.id] = i; });
+// Am/G and G/F# are the triad with the 7th in the bass. When that is what the
+// bass chroma selected, spell the triad slash instead of m7/M7 with a slash.
+function spellChord(root, qi, bb, flats) {
+  const bass = pickSlash(root, qi, bb);
+  if (bass !== null) {
+    const iv = (bass - root + 12) % 12;
+    const id = QUALITIES[qi].id;
+    if (id === 'm7' && iv === 10) qi = QINDEX.m;
+    else if (id === 'M7' && iv === 11) qi = QINDEX[''];
+  }
+  return chordName(root, qi, flats, bass);
 }
 
 // ---------- Main analysis ----------
@@ -439,7 +552,23 @@ export function analyze(x, sr, opts = {}) {
     if (best && best.sc > 0) { key.tonic = best.tonic; key.mode = best.mode; }
   }
   const flats = useFlats(key);
-  const labels = path.map(k => k === K ? 'N' : chordName(TEMPLATES[k].root, TEMPLATES[k].q, flats));
+  // One slash decision per run of the same chord, from the summed bass chroma,
+  // so a single noisy beat cannot bolt a slash onto a plain chord.
+  const labels = new Array(nSeg);
+  for (let s = 0; s < nSeg;) {
+    let j = s + 1;
+    while (j < nSeg && path[j] === path[s]) j++;
+    const k = path[s];
+    let name = 'N';
+    if (k !== K) {
+      const tp = TEMPLATES[k];
+      const bb = new Float64Array(12);
+      for (let i = s; i < j; i++) for (let p = 0; p < 12; p++) bb[p] += segB[i][p];
+      name = spellChord(tp.root, tp.q, bb, flats);
+    }
+    for (let i = s; i < j; i++) labels[i] = name;
+    s = j;
+  }
 
   // downbeat phase (assume 4/4): choose phase where chord changes land most often
   const startIdx = bounds[0] === 0 && beatTimes[0] > 0.05 ? 1 : 0; // seg index of first real beat
@@ -494,5 +623,6 @@ export function liveChord(frame, sr) {
     let sc = dot / n + tp.prior + (bmax > 0 ? 0.12 * b[tp.root] / bmax : 0);
     if (sc > best) { best = sc; bk = k; }
   }
-  return { label: chordName(TEMPLATES[bk].root, TEMPLATES[bk].q, false), score: best, rms };
+  const tp = TEMPLATES[bk];
+  return { label: spellChord(tp.root, tp.q, b, false), score: best, rms };
 }

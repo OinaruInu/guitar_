@@ -75,6 +75,10 @@ textarea{width:100%;font:inherit;font-size:15px;border:1px solid var(--line);bor
 #editInput{width:100%;font-size:22px;font-weight:700;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
 .chips button{padding:6px 10px;font-weight:600}
+.chips button.on{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+.editlbl{font-size:12px;color:var(--sub);margin:10px 0 4px;font-weight:600}
+#editRoots button,#editQuals button{padding:6px 8px;font-size:14px}
+#editBass{min-width:5.5em;font-weight:700}
 .lib{list-style:none;padding:0;margin:0 0 10px}
 .lib li{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
 .lib li .nm{flex:1;cursor:pointer}
