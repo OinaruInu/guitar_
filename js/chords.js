@@ -77,12 +77,29 @@ export function capoRanking(segs, transpose = 0) {
   return res.sort((a, b) => a.cost - b.cost);
 }
 
-export function diagramSVG(label) {
+// SVG strings are deterministic per label, and a sheet repeats the same chord many times.
+const diagramCache = new Map();
+
+// opts.compact: fretboard only (no title). The sheet already prints the chord name.
+export function diagramSVG(label, opts) {
+  const compact = !!(opts && opts.compact);
+  const key = (compact ? '1:' : '0:') + label;
+  const hit = diagramCache.get(key);
+  if (hit !== undefined) return hit;
+  const svg = buildDiagramSVG(label, compact);
+  diagramCache.set(key, svg);
+  return svg;
+}
+
+function buildDiagramSVG(label, compact) {
   const f = fingering(label);
-  const W = 92, H = 122, x0 = 18, y0 = 36, dx = 12, dy = 15, nf = 5;
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg" class="diag">`;
-  s += `<text x="${W / 2}" y="14" text-anchor="middle" class="dname">${escapeXml(label)}</text>`;
-  if (!f) return s + `<text x="${W/2}" y="60" text-anchor="middle" font-size="10">?</text></svg>`;
+  const W = compact ? 86 : 92, H = compact ? 104 : 122, x0 = 18, y0 = compact ? 18 : 36, dx = compact ? 11 : 12, dy = 15, nf = 5;
+  let s = `<svg viewBox="0 0 ${W} ${H}"`;
+  if (!compact) s += ` width="${W}" height="${H}"`;
+  s += ` xmlns="http://www.w3.org/2000/svg" class="${compact ? 'diag diag-inline' : 'diag'}"`;
+  s += compact ? ` aria-hidden="true">` : ` role="img" aria-label="${escapeXml(label)}">`;
+  if (!compact) s += `<text x="${W / 2}" y="14" text-anchor="middle" class="dname">${escapeXml(label)}</text>`;
+  if (!f) return s + `<text x="${W / 2}" y="${compact ? 54 : 60}" text-anchor="middle" font-size="10">?</text></svg>`;
   const played = f.frets.filter(v => v > 0);
   const maxF = played.length ? Math.max(...played) : 0;
   let base = 1;
