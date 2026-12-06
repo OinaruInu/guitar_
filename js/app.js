@@ -1,5 +1,5 @@
 import { analyze, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT, QUALITIES, normalizeQual } from './engine.js';
-import { diagramSVG, capoRanking } from './chords.js';
+import { diagramSVG, capoRanking, voicings } from './chords.js';
 
 const $ = (id) => document.getElementById(id);
 const TARGET_SR = 22050;
@@ -346,20 +346,25 @@ function renderSheet() {
         el.className = 'seg' + (lab === 'N' ? ' nc' : '') + (lab === prevLabel && i === Math.max(0, a) ? ' cont' : '');
         el.style.flex = String(j - i);
         const shown = lab === 'N' ? 'N.C.' : show(lab);
+        const b0 = i, b1 = j;
         if (showDiagrams && lab !== 'N') {
           el.classList.add('has-diag');
-          const name = document.createElement('span');
+          const name = document.createElement('button');
+          name.type = 'button';
           name.className = 'seg-name';
           name.textContent = shown;
-          const diag = document.createElement('span');
+          const diag = document.createElement('button');
+          diag.type = 'button';
           diag.className = 'seg-diag';
+          diag.setAttribute('aria-label', shown + 'の押さえ方');
           // show() is the shape the player fingers (transpose and capo already applied)
-          diag.innerHTML = diagramSVG(shown, { compact: true });
+          diag.innerHTML = diagramSVG(shown, { compact: true, voicing: selectedVoicing(shown) });
+          name.onclick = (ev) => { ev.stopPropagation(); openEditor(b0, b1); };
+          diag.onclick = (ev) => { ev.stopPropagation(); openVoicingPicker(shown); };
           el.append(name, diag);
         } else {
           el.textContent = shown;
         }
-        const b0 = i, b1 = j;
         el.onclick = () => openEditor(b0, b1);
         cell.appendChild(el);
         segEls.push({ b0, b1, el, cell });
@@ -381,10 +386,74 @@ function renderSheet() {
 }
 
 function renderDiagrams(segs) {
+  const box = $('diagrams');
+  box.innerHTML = '';
   const seen = [];
   for (const s of segs) { if (s.label === 'N') continue; const l = show(s.label); if (!seen.includes(l)) seen.push(l); }
-  $('diagrams').innerHTML = seen.map(l => diagramSVG(l)).join('') || '<p class="hint">なし</p>';
+  if (!seen.length) { box.innerHTML = '<p class="hint">なし</p>'; return; }
+  for (const l of seen) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'diagbtn';
+    b.setAttribute('aria-label', l + 'の押さえ方を選ぶ');
+    b.innerHTML = diagramSVG(l, { voicing: selectedVoicing(l) });
+    b.onclick = () => openVoicingPicker(l);
+    box.appendChild(b);
+  }
 }
+
+function fretKey(v) { return v && v.frets ? v.frets.join(',') : ''; }
+
+// Choice is stored on the song under the label the sheet is showing, so a
+// transpose or capo change (a different label) falls back to the easiest grip.
+function selectedVoicing(label) {
+  const list = voicings(label);
+  if (!list.length) return null;
+  const saved = song && song.voicings && song.voicings[label];
+  if (typeof saved === 'string') {
+    const hit = list.find(v => fretKey(v) === saved);
+    if (hit) return hit;
+  }
+  return list[0];
+}
+
+function openVoicingPicker(label) {
+  const list = voicings(label);
+  if (!list.length) { toast('このコードの押さえ方がありません'); return; }
+  $('voiceTitle').textContent = label + ' の押さえ方';
+  $('voiceHint').textContent = 'タップすると、この曲の「' + label + '」すべてに適用されます';
+  const box = $('voiceList');
+  box.innerHTML = '';
+  const curKey = fretKey(selectedVoicing(label));
+  for (const v of list) {
+    const on = fretKey(v) === curKey;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'voiceopt' + (on ? ' on' : '');
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const pic = document.createElement('span');
+    pic.className = 'vpic';
+    pic.innerHTML = diagramSVG(label, { voicing: v, compact: true });
+    const nm = document.createElement('span');
+    nm.className = 'vname';
+    nm.textContent = on ? v.name + '（選択中）' : v.name;
+    b.append(pic, nm);
+    b.onclick = () => chooseVoicing(label, v);
+    box.appendChild(b);
+  }
+  $('voiceModal').hidden = false;
+  box.scrollLeft = 0;
+}
+
+function chooseVoicing(label, v) {
+  if (!song.voicings || typeof song.voicings !== 'object' || Array.isArray(song.voicings)) song.voicings = {};
+  song.voicings[label] = fretKey(v);
+  $('voiceModal').hidden = true;
+  render();
+  if (song.saved) saveQuiet();
+}
+$('voiceClose').onclick = () => { $('voiceModal').hidden = true; };
+$('voiceModal').addEventListener('click', (e) => { if (e.target === $('voiceModal')) $('voiceModal').hidden = true; });
 
 // ---------- playback highlight ----------
 let lastNow = -1;
