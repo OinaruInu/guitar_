@@ -8,8 +8,9 @@ Static PWA, no build step and no backend. Everything runs in the browser.
   (maj/m/7/M7/m7/sus4/sus2/6/m6/add9/7sus4/dim/aug/m7-5/dim7, harmonic-weighted templates,
   rarer qualities have a more negative prior) → Viterbi smoothing → slash bass from the bass chroma
   (G/B, Am/G, …) → key estimate (Krumhansl + chord-based refinement) → downbeat phase.
-- `js/chords.js`: fingerings, SVG diagrams, capo ranking
-- `js/app.js`: UI (file upload, mic recording, sheet, playback highlight, edit, transpose/capo, save/load, export)
+- `js/chords.js`: fingerings, alternate voicings, SVG diagrams, capo ranking
+- `js/app.js`: UI (file upload, mic recording, sheet, voicing picker, playback highlight, edit, transpose/capo, save/load, export)
+- `test/voicings.mjs`: checks every generated grip. Run: `node test/voicings.mjs`
 - `js/worker.js`: runs the analysis off the main thread
 - `serve.py`: local static server on 127.0.0.1:8765
 - `test/eval.mjs`: synthesizes guitar-like chord progressions in Node and scores the engine.
