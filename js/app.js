@@ -307,6 +307,8 @@ function render() {
 }
 
 function renderSheet() {
+  const showDiagrams = $('showDiag').checked;
+  const prevB0 = lastNow >= 0 && segEls[lastNow] ? segEls[lastNow].b0 : -1;
   const m = song.meter || 4;
   const n = song.labels.length;
   const db = Math.min(Math.max(0, song.downbeatIndex || 0), n - 1);
@@ -320,6 +322,7 @@ function renderSheet() {
   while (bars.length && isN(bars[bars.length - 1])) bars.pop();
   const sheet = $('sheet');
   sheet.innerHTML = '';
+  sheet.classList.toggle('show-diagrams', showDiagrams);
   segEls = [];
   const perLine = 4;
   let prevLabel = null;
@@ -342,7 +345,20 @@ function renderSheet() {
         const lab = song.labels[i];
         el.className = 'seg' + (lab === 'N' ? ' nc' : '') + (lab === prevLabel && i === Math.max(0, a) ? ' cont' : '');
         el.style.flex = String(j - i);
-        el.textContent = lab === 'N' ? 'N.C.' : show(lab);
+        const shown = lab === 'N' ? 'N.C.' : show(lab);
+        if (showDiagrams && lab !== 'N') {
+          el.classList.add('has-diag');
+          const name = document.createElement('span');
+          name.className = 'seg-name';
+          name.textContent = shown;
+          const diag = document.createElement('span');
+          diag.className = 'seg-diag';
+          // show() is the shape the player fingers (transpose and capo already applied)
+          diag.innerHTML = diagramSVG(shown, { compact: true });
+          el.append(name, diag);
+        } else {
+          el.textContent = shown;
+        }
         const b0 = i, b1 = j;
         el.onclick = () => openEditor(b0, b1);
         cell.appendChild(el);
@@ -358,6 +374,10 @@ function renderSheet() {
   }
   if (!bars.length) sheet.innerHTML = '<p class="hint">コードが検出されませんでした。</p>';
   lastNow = -1;
+  if (prevB0 >= 0) {
+    const idx = segEls.findIndex(s => prevB0 >= s.b0 && prevB0 < s.b1);
+    if (idx >= 0) { segEls[idx].el.classList.add('now'); lastNow = idx; }
+  }
 }
 
 function renderDiagrams(segs) {
@@ -412,6 +432,21 @@ $('capoUp').onclick = () => { song.capo = Math.min(9, song.capo + 1); render(); 
 $('capoDown').onclick = () => { song.capo = Math.max(0, song.capo - 1); render(); };
 $('capoAuto').onclick = () => { song.capo = capoRanking(segments(song.bounds, song.labels), song.transpose)[0].capo; render(); };
 $('meter').onchange = () => { song.meter = +$('meter').value; render(); };
+const LS_DIAG = 'chordapp.showDiagrams';
+function diagramsPreferred() {
+  try {
+    const v = localStorage.getItem(LS_DIAG);
+    if (v === '0') return false;
+    if (v === '1') return true;
+  } catch {}
+  return true;
+}
+$('showDiag').checked = diagramsPreferred();
+$('sheet').classList.toggle('show-diagrams', $('showDiag').checked);
+$('showDiag').addEventListener('change', () => {
+  try { localStorage.setItem(LS_DIAG, $('showDiag').checked ? '1' : '0'); } catch {}
+  if (song) renderSheet();
+});
 $('dbLeft').onclick = () => { song.downbeatIndex = Math.max(0, (song.downbeatIndex || 0) - 1); render(); };
 $('dbRight').onclick = () => { song.downbeatIndex = Math.min(song.labels.length - 1, (song.downbeatIndex || 0) + 1); render(); };
 $('btnSave').onclick = () => saveSong(false);

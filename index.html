@@ -87,9 +87,12 @@
       </div>
     </div>
 
-    <div class="card">
-      <h2>コード譜 <small class="sub">コードをタップで編集</small></h2>
-      <div id="sheet" class="sheet"></div>
+    <div class="card" id="sheetCard">
+      <div class="sheettop">
+        <h2>コード譜 <small class="sub">コードをタップで編集</small></h2>
+        <label class="chk diag-toggle"><input type="checkbox" id="showDiag" checked> 押さえ方を表示</label>
+      </div>
+      <div id="sheet" class="sheet show-diagrams"></div>
     </div>
 
     <div class="card">

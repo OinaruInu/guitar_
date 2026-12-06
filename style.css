@@ -34,8 +34,8 @@ audio{width:100%;height:40px}
 .nowrow{display:flex;gap:10px;margin:8px 0}
 .now,.next{flex:1;border-radius:10px;padding:6px 10px;background:var(--bg)}
 .now small,.next small{display:block;font-size:11px;color:var(--sub)}
-.now span{font-size:30px;font-weight:800;color:var(--accent)}
-.next span{font-size:22px;font-weight:700;opacity:.75}
+.nowrow .now span{font-size:30px;font-weight:800;color:var(--accent)}
+.nowrow .next span{font-size:22px;font-weight:700;opacity:.75}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
 .row label{font-size:14px}
 .chk input{transform:scale(1.2);margin-right:4px}
@@ -47,16 +47,34 @@ audio{width:100%;height:40px}
 .chip{padding:6px 12px;border-radius:18px;font-size:14px}
 .chip.on{background:var(--accent2);color:var(--card)}
 select{padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
-.sheet{display:flex;flex-direction:column;gap:6px}
-.line{display:flex;align-items:stretch;gap:0}
+.sheettop{display:flex;align-items:flex-start;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;margin-bottom:8px}
+.sheettop h2{margin:0;flex:1 1 auto}
+.diag-toggle{font-size:13.5px;font-weight:600;white-space:nowrap;padding-top:1px}
+.sheet{display:flex;flex-direction:column;gap:6px;max-width:100%}
+.line{display:flex;align-items:stretch;gap:0;min-width:0;max-width:100%}
 .ts{width:40px;flex:none;font-size:10.5px;color:var(--sub);padding-top:10px;font-variant-numeric:tabular-nums;cursor:pointer}
-.bars{flex:1;display:grid;grid-template-columns:repeat(4,1fr);border-left:2px solid var(--ink)}
-.barc{display:flex;border-right:2px solid var(--ink);min-height:44px;position:relative}
-.bnum{position:absolute;top:1px;left:3px;font-size:9px;color:var(--sub)}
-.seg{display:flex;align-items:center;padding:12px 2px 4px 5px;font-weight:700;font-size:16px;cursor:pointer;border-radius:6px;overflow:hidden;white-space:nowrap;min-width:0}
+.bars{flex:1;min-width:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-left:2px solid var(--ink)}
+.barc{display:flex;border-right:2px solid var(--ink);min-height:44px;position:relative;min-width:0;max-width:100%}
+.bnum{position:absolute;top:1px;left:3px;font-size:9px;color:var(--sub);z-index:1}
+.seg{display:flex;align-items:center;padding:12px 2px 4px 5px;font-weight:700;font-size:16px;cursor:pointer;border-radius:6px;overflow:hidden;white-space:nowrap;min-width:0;max-width:100%}
 .seg.cont{opacity:.35;font-weight:500}
 .seg.nc{color:var(--sub);font-weight:400;font-size:12px}
 .seg.now{background:var(--now)}
+/* Inline fingering: keep 4 bars on one line. A bar narrower than two readable
+   diagrams wraps the extra chords onto the next row inside that bar. */
+.sheet.show-diagrams .barc{flex-wrap:wrap;align-items:stretch;align-content:flex-start}
+.sheet.show-diagrams .seg.has-diag{
+  flex-direction:column;align-items:stretch;justify-content:flex-start;
+  gap:0;padding:12px 1px 2px;white-space:normal;
+  min-width:min(46px,100%);max-width:100%;
+}
+.seg-name{display:block;max-width:100%;text-align:center;font-size:13px;line-height:1.15;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg-diag{display:block;width:100%;max-width:52px;min-width:0;align-self:center;margin-top:1px}
+.seg-diag .diag{display:block;width:100%;max-width:52px;height:auto;aspect-ratio:86/104}
+.sheet.show-diagrams .seg.cont{opacity:1}
+.sheet.show-diagrams .seg.cont .seg-name{opacity:.45;font-weight:500}
+.diag-inline .str,.diag-inline .fret{stroke-width:1.35}
+.diag-inline .open{stroke-width:1.6}
 .diagrams{display:flex;flex-wrap:wrap;gap:6px}
 .diag .dname{font-size:13px;font-weight:700;fill:var(--ink)}
 .diag .str,.diag .fret{stroke:var(--sub);stroke-width:1}
