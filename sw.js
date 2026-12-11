@@ -1,6 +1,6 @@
 // network-first with offline fallback cache
-const CACHE = 'chordapp-v3';
-const ASSETS = ['./', 'index.html', 'style.css', 'js/app.js', 'js/engine.js', 'js/chords.js', 'js/worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
+const CACHE = 'chordapp-v5';
+const ASSETS = ['./', 'index.html', 'style.css', 'js/app.js', 'js/engine.js', 'js/chords.js', 'js/tab.js', 'js/worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));

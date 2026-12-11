@@ -88,14 +88,31 @@
     </div>
 
     <div class="card" id="sheetCard">
-      <div class="sheettop">
-        <h2>コード譜 <small class="sub">名前をタップで編集・図をタップで押さえ方</small></h2>
-        <label class="chk diag-toggle"><input type="checkbox" id="showDiag" checked> 押さえ方を表示</label>
+      <div class="viewtoggle" role="tablist" aria-label="譜面の種類">
+        <button type="button" id="viewChords" class="on" role="tab" aria-selected="true">コード譜</button>
+        <button type="button" id="viewTab" role="tab" aria-selected="false">タブ譜</button>
       </div>
-      <div id="sheet" class="sheet show-diagrams"></div>
+      <div id="chordPane">
+        <div class="sheettop">
+          <h2>コード譜 <small class="sub">名前をタップで編集・図をタップで押さえ方</small></h2>
+          <label class="chk diag-toggle"><input type="checkbox" id="showDiag" checked> 押さえ方を表示</label>
+        </div>
+        <div id="sheet" class="sheet show-diagrams"></div>
+      </div>
+      <div id="tabPane" hidden>
+        <div class="sheettop">
+          <h2>タブ譜 <small class="sub">マスをタップで編集</small></h2>
+          <button type="button" id="btnTranscribe" class="primary">タブ譜を起こす</button>
+        </div>
+        <p id="tabStatus" class="hint">音源からメロディやリフを採譜します。コード解析の速さはそのままです。</p>
+        <div id="tabSheet" class="tabsheet"></div>
+        <div class="row tabactions">
+          <button type="button" id="btnTabExport">タブを書き出す</button>
+        </div>
+      </div>
     </div>
 
-    <div class="card">
+    <div class="card" id="diagramsCard">
       <h2>使うコード <small class="sub">図をタップで押さえ方</small></h2>
       <div id="diagrams" class="diagrams"></div>
     </div>
@@ -169,6 +186,27 @@
       <button id="expShare">共有</button>
       <button id="expDl">ダウンロード</button>
       <button id="expClose" class="ghost">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<!-- tab note editor -->
+<div id="tabModal" class="modal" hidden>
+  <div class="sheetbox">
+    <h3 id="tabEditTitle">タブを編集</h3>
+    <p class="sub" id="tabEditInfo"></p>
+    <div class="fretstep">
+      <button type="button" class="step" id="fretDown" aria-label="フレットを下げる">−</button>
+      <input id="fretInput" type="number" inputmode="numeric" min="0" max="24" step="1" aria-label="フレット番号" autocomplete="off">
+      <button type="button" class="step" id="fretUp" aria-label="フレットを上げる">＋</button>
+    </div>
+    <div id="fretQuick" class="chips"></div>
+    <p class="editlbl">別の弦へ移動</p>
+    <div id="tabMoves" class="strmoves"></div>
+    <div class="row">
+      <button type="button" id="tabDelete" class="ghost">この音を削除</button>
+      <button type="button" id="tabCancel" class="ghost">閉じる</button>
+      <button type="button" id="tabApply" class="primary">適用</button>
     </div>
   </div>
 </div>
