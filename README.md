@@ -3,11 +3,12 @@
 Static PWA, no build step and no backend. Everything runs in the browser.
 
 - `index.html`, `style.css`, `manifest.webmanifest`, `sw.js`, `icons/`
-- `js/engine.js`: chord engine. Onset envelope → tempo (autocorrelation) → beat tracking (Ellis DP) → tuning estimate →
-  spectral-peak chromagram + bass chroma → beat-synchronous chroma → template matching
-  (maj/m/7/M7/m7/sus4/sus2/6/m6/add9/7sus4/dim/aug/m7-5/dim7, harmonic-weighted templates,
-  rarer qualities have a more negative prior) → Viterbi smoothing → slash bass from the bass chroma
-  (G/B, Am/G, …) → key estimate (Krumhansl + chord-based refinement) → downbeat phase.
+- `js/engine.js`: chord engine. Downsample (44.1/48 kHz only) → STFT → harmonic/percussive separation →
+  tempo from the percussive onset (70–160 BPM preference) → beat tracking → chromagram and bass chroma
+  from the harmonic spectrum on noisy frames (raw peaks on a clean guitar frame) → beat-level average →
+  template matching (maj/m/7/M7/m7/sus4/sus2/6/m6/add9/7sus4/dim/aug/m7-5/dim7; rarer qualities are
+  penalized only when the chroma is nearly flat) → Viterbi smoothing → slash bass, with a tighter bar
+  for a perfect 5th so a mix does not turn G7 into G7/D → key estimate → downbeat phase.
 - `js/chords.js`: fingerings, alternate voicings, SVG diagrams, capo ranking
 - `js/app.js`: UI (file upload, mic recording, sheet, voicing picker, playback highlight, edit, transpose/capo, save/load, export)
 - `test/voicings.mjs`: checks every generated grip. Run: `node test/voicings.mjs`
