@@ -276,7 +276,10 @@ function setSong(s, blob) {
   $('meter').value = String(s.meter || 4);
   $('result').hidden = false;
   render();
-  $('result').scrollIntoView({ behavior: 'smooth' });
+  syncChromeMetrics();
+  // Instant: a smooth scroll here keeps running into playback and shoves the
+  // active chord past the spot placeActive() just chose.
+  $('result').scrollIntoView({ behavior: 'auto', block: 'start' });
 }
 
 const shift = () => (song.transpose || 0) - (song.capo || 0);
@@ -457,6 +460,108 @@ $('voiceModal').addEventListener('click', (e) => { if (e.target === $('voiceModa
 
 // ---------- playback highlight ----------
 let lastNow = -1;
+let placedFor = -1;
+let userHoldUntil = 0;
+function holdFollow() { userHoldUntil = performance.now() + 3500; }
+window.addEventListener('wheel', holdFollow, { passive: true });
+window.addEventListener('touchmove', holdFollow, { passive: true });
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'PageUp' || e.key === 'PageDown' || e.key === 'Home' || e.key === 'End' || e.key === ' ') holdFollow();
+});
+
+function viewRect() {
+  const vv = window.visualViewport;
+  const top = vv ? vv.offsetTop : 0;
+  const height = vv ? vv.height : window.innerHeight;
+  return { top, bottom: top + height, height };
+}
+// Bottom edge of whatever sticky/fixed bar is actually covering the viewport.
+// An element that has scrolled away (negative rect) is ignored, so a bad
+// measurement cannot aim the chord above the screen.
+function obstruction() {
+  const view = viewRect();
+  let top = view.top, bottom = view.bottom;
+  for (const el of [document.querySelector('header.top'), $('playerCard')]) {
+    if (!el || el.hidden) continue;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    if (st.position !== 'sticky' && st.position !== 'fixed') continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > view.top + 1 && r.top < view.top + view.height * 0.55) {
+      top = Math.max(top, Math.min(r.bottom, view.bottom - 80));
+    }
+    if (r.top > view.top + view.height * 0.45 && r.top < view.bottom && r.bottom > view.bottom - 12) {
+      bottom = Math.min(bottom, Math.max(r.top, view.top + 80));
+    }
+  }
+  if (bottom - top < 140) return { top: view.top, bottom: view.bottom, height: view.height };
+  return { top, bottom, height: bottom - top };
+}
+function syncChromeMetrics() {
+  const header = document.querySelector('header.top');
+  if (header) document.documentElement.style.setProperty('--header-h', Math.ceil(header.getBoundingClientRect().height) + 'px');
+  const box = obstruction();
+  const pad = 10;
+  document.documentElement.style.setProperty('--follow-top', Math.ceil(box.top + pad) + 'px');
+  document.documentElement.style.setProperty('--follow-bottom', Math.ceil(Math.max(0, window.innerHeight - box.bottom) + pad) + 'px');
+}
+window.addEventListener('resize', syncChromeMetrics);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncChromeMetrics);
+  window.visualViewport.addEventListener('scroll', syncChromeMetrics);
+}
+syncChromeMetrics();
+
+// Where the sticky header + player will sit once they pin to the top.
+// Measuring them in normal flow (before that pin) makes the first scroll aim
+// too low, and the chord ends up mid-screen after the bar jumps upward.
+function predictedStuckBottom() {
+  const view = viewRect();
+  const header = document.querySelector('header.top');
+  let top = view.top;
+  if (header) top = Math.max(top, header.getBoundingClientRect().height);
+  const player = $('playerCard');
+  if (player && !player.hidden) {
+    const st = getComputedStyle(player);
+    if (st.display !== 'none' && (st.position === 'sticky' || st.position === 'fixed')) {
+      top += player.getBoundingClientRect().height;
+    }
+  }
+  return top;
+}
+// Put the active chord ~30% of the way down the unobstructed viewport, and
+// keep its whole box (name + fingering diagram) below the sticky header/player.
+function placeActive(el) {
+  if (!el || performance.now() < userHoldUntil) return false;
+  const pad = 8;
+  const scroller = document.scrollingElement || document.documentElement;
+  const deltaFor = () => {
+    syncChromeMetrics();
+    const live = obstruction();
+    const predicted = predictedStuckBottom();
+    const top = live.top > predicted + 2 ? predicted : live.top;
+    const bottom = live.bottom;
+    const r = el.getBoundingClientRect();
+    const visH = Math.max(1, bottom - top);
+    const clearOfLive = r.top >= live.top + pad - 0.5 && r.bottom <= bottom - pad + 0.5;
+    const rel = (r.top - top) / visH;
+    if (clearOfLive && rel >= 0.22 && rel <= 0.38) return 0;
+    let target = top + visH * 0.30;
+    if (r.height >= visH - pad * 2) target = Math.max(top, live.top) + pad;
+    else {
+      if (target + r.height > bottom - pad) target = bottom - pad - r.height;
+      if (target < top + pad) target = top + pad;
+      if (target < live.top + pad) target = live.top + pad;
+    }
+    return r.top - target;
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    const delta = deltaFor();
+    if (Math.abs(delta) < 2) return true;
+    scroller.scrollTop += delta;
+  }
+  return true;
+}
 function beatAt(t) {
   const b = song.bounds; let lo = 0, hi = b.length - 2;
   if (t < b[0]) return 0;
@@ -470,15 +575,14 @@ function tick() {
   const idx = segEls.findIndex(s => bi >= s.b0 && bi < s.b1);
   if (idx !== lastNow) {
     if (lastNow >= 0 && segEls[lastNow]) segEls[lastNow].el.classList.remove('now');
-    if (idx >= 0) {
-      segEls[idx].el.classList.add('now');
-      if ($('follow').checked && !$('audio').paused) {
-        const r = segEls[idx].el.getBoundingClientRect();
-        const top = $('playerCard').getBoundingClientRect().bottom + 10;
-        if (r.top < top || r.bottom > window.innerHeight - 40) window.scrollBy({ top: r.top - top - 60, behavior: 'smooth' });
-      }
-    }
+    if (idx >= 0) segEls[idx].el.classList.add('now');
     lastNow = idx;
+    placedFor = -1;
+  }
+  // Scroll once per chord, and only once audio is actually playing. A tick
+  // that fires before play() must not consume the chord and skip the scroll.
+  if (idx >= 0 && idx !== placedFor && $('follow').checked && !$('audio').paused) {
+    if (placeActive(segEls[idx].el) !== false) placedFor = idx;
   }
   // now / next
   const cur = song.labels[bi];
