@@ -1,13 +1,22 @@
 import { analyze, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT, QUALITIES, normalizeQual } from './engine.js';
 import { diagramSVG, capoRanking, voicings } from './chords.js';
+import {
+  transcribeTab, fitToInstrument, positionsFor, concertMidi, soundingFret,
+  exportTabAscii, measureSpans, trimTabBars, barsPerRow, TAB_LABELS,
+} from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const TARGET_SR = 22050;
 let song = null;          // current song object
 let audioURL = null;
 let audioBlob = null;
+let audioMono = null;     // Float32Array at TARGET_SR, for on-demand TAB
+let view = 'chords';
 let segEls = [];          // [{b0,b1,el,bar}]
+let tabCells = [];        // [{index, el, line, bar}]
 let rafId = 0;
+let tabRunning = false;
+const STR_JA = ['', '1弦 (e)', '2弦 (B)', '3弦 (G)', '4弦 (D)', '5弦 (A)', '6弦 (E)'];
 
 // ---------- utils ----------
 function toast(msg, ms = 2200) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => t.hidden = true, ms); }
@@ -91,26 +100,29 @@ async function toMono(buffer) {
   });
   return new Float32Array(rendered.getChannelData(0));
 }
-function runAnalysis(x) {
+function runWorker(payload, fallback, onProg) {
   return new Promise((resolve, reject) => {
     let w;
     try { w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); }
     catch (e) { w = null; }
     const mainThread = () => setTimeout(() => {
-      try { resolve(analyze(x, TARGET_SR, { onProgress: progress })); } catch (e) { reject(e); }
+      try { resolve(fallback()); } catch (err) { reject(err); }
     }, 30);
     if (!w) return mainThread();
     let started = false;
     w.onmessage = (e) => {
       started = true;
       const m = e.data;
-      if (m.type === 'progress') progress(m.text, m.p);
+      if (m.type === 'progress') { progress(m.text, m.p); if (onProg) onProg(m.text, m.p); }
       else if (m.type === 'done') { w.terminate(); resolve(m.result); }
       else if (m.type === 'error') { w.terminate(); reject(new Error(m.message)); }
     };
-    w.onerror = (e) => { w.terminate(); if (!started) mainThread(); else reject(e); };
-    w.postMessage({ x, sr: TARGET_SR });
+    w.onerror = () => { w.terminate(); if (!started) mainThread(); else reject(new Error('worker failed')); };
+    w.postMessage(payload);
   });
+}
+function runAnalysis(x) {
+  return runWorker({ x, sr: TARGET_SR }, () => analyze(x, TARGET_SR, { onProgress: progress }));
 }
 function progress(text, p) {
   $('progress').hidden = false;
@@ -132,6 +144,7 @@ async function processAudio(buffer, blob, name, source) {
     const rank = capoRanking(segments(s.bounds, s.labels), 0);
     s.capo = rank[0].capo;
     setSong(s, blob);
+    audioMono = x;
     toast('解析が完了しました');
   } catch (e) {
     console.error(e);
@@ -263,6 +276,8 @@ function wavBlob(data, sr) {
 
 // ---------- song view ----------
 function setSong(s, blob) {
+  audioMono = null;
+  tabRunning = false;
   song = s;
   song.saved = !!loadIndex().find(x => x.id === s.id);
   audioBlob = blob;
@@ -275,6 +290,8 @@ function setSong(s, blob) {
   $('lyrics').value = s.lyrics || '';
   $('meter').value = String(s.meter || 4);
   $('result').hidden = false;
+  view = 'chords';
+  applyViewDom();
   render();
   syncChromeMetrics();
   // Instant: a smooth scroll here keeps running into playback and shoves the
@@ -307,6 +324,11 @@ function render() {
     : 'カポなし（表示は実音）';
   renderSheet();
   renderDiagrams(segs);
+  if (view === 'tab') {
+    renderTab();
+    lastTab = -1;
+    highlightTab($('audio').currentTime || 0);
+  }
 }
 
 function renderSheet() {
@@ -460,7 +482,9 @@ $('voiceModal').addEventListener('click', (e) => { if (e.target === $('voiceModa
 
 // ---------- playback highlight ----------
 let lastNow = -1;
+let lastTab = -1;
 let placedFor = -1;
+let placedTab = -1;
 let userHoldUntil = 0;
 function holdFollow() { userHoldUntil = performance.now() + 3500; }
 window.addEventListener('wheel', holdFollow, { passive: true });
@@ -572,17 +596,21 @@ function tick() {
   if (!song) return;
   const t = $('audio').currentTime;
   const bi = beatAt(t);
-  const idx = segEls.findIndex(s => bi >= s.b0 && bi < s.b1);
-  if (idx !== lastNow) {
-    if (lastNow >= 0 && segEls[lastNow]) segEls[lastNow].el.classList.remove('now');
-    if (idx >= 0) segEls[idx].el.classList.add('now');
-    lastNow = idx;
-    placedFor = -1;
-  }
-  // Scroll once per chord, and only once audio is actually playing. A tick
-  // that fires before play() must not consume the chord and skip the scroll.
-  if (idx >= 0 && idx !== placedFor && $('follow').checked && !$('audio').paused) {
-    if (placeActive(segEls[idx].el) !== false) placedFor = idx;
+  if (view === 'tab' && song.tab) {
+    highlightTab(t);
+  } else {
+    const idx = segEls.findIndex(s => bi >= s.b0 && bi < s.b1);
+    if (idx !== lastNow) {
+      if (lastNow >= 0 && segEls[lastNow]) segEls[lastNow].el.classList.remove('now');
+      if (idx >= 0) segEls[idx].el.classList.add('now');
+      lastNow = idx;
+      placedFor = -1;
+    }
+    // Scroll once per chord, and only once audio is actually playing. A tick
+    // that fires before play() must not consume the chord and skip the scroll.
+    if (idx >= 0 && idx !== placedFor && $('follow').checked && !$('audio').paused) {
+      if (placeActive(segEls[idx].el) !== false) placedFor = idx;
+    }
   }
   // now / next
   const cur = song.labels[bi];
@@ -599,11 +627,15 @@ $('rate').addEventListener('change', () => { const a = $('audio'); a.playbackRat
 function seek(t) { const a = $('audio'); if (!audioURL) return; a.currentTime = t; a.play().catch(() => {}); }
 
 // ---------- controls ----------
-$('trUp').onclick = () => { song.transpose = Math.min(11, song.transpose + 1); render(); };
-$('trDown').onclick = () => { song.transpose = Math.max(-11, song.transpose - 1); render(); };
-$('capoUp').onclick = () => { song.capo = Math.min(9, song.capo + 1); render(); };
-$('capoDown').onclick = () => { song.capo = Math.max(0, song.capo - 1); render(); };
-$('capoAuto').onclick = () => { song.capo = capoRanking(segments(song.bounds, song.labels), song.transpose)[0].capo; render(); };
+function retuneTab() {
+  if (!song || !song.tab) return;
+  song.tab.slots = fitToInstrument(song.tab.slots, { capo: song.capo || 0, transpose: song.transpose || 0 });
+}
+$('trUp').onclick = () => { song.transpose = Math.min(11, song.transpose + 1); retuneTab(); render(); };
+$('trDown').onclick = () => { song.transpose = Math.max(-11, song.transpose - 1); retuneTab(); render(); };
+$('capoUp').onclick = () => { song.capo = Math.min(9, song.capo + 1); retuneTab(); render(); };
+$('capoDown').onclick = () => { song.capo = Math.max(0, song.capo - 1); retuneTab(); render(); };
+$('capoAuto').onclick = () => { song.capo = capoRanking(segments(song.bounds, song.labels), song.transpose)[0].capo; retuneTab(); render(); };
 $('meter').onchange = () => { song.meter = +$('meter').value; render(); };
 const LS_DIAG = 'chordapp.showDiagrams';
 function diagramsPreferred() {
@@ -784,7 +816,17 @@ function exportText() {
   }
   const lyr = $('lyrics').value.trim();
   if (lyr) { lines.push(''); lines.push('--- 歌詞メモ ---'); lines.push(lyr); }
+  if (song.tab && song.tab.slots && song.tab.slots.some(Boolean)) {
+    lines.push('');
+    lines.push(exportTabText().replace(/\s+$/, ''));
+  }
   return lines.join('\n');
+}
+function exportTabText() {
+  return exportTabAscii(song, {
+    title: $('songName').value.trim() || song.name || '無題',
+    show,
+  });
 }
 $('btnExport').onclick = () => { $('expText').value = exportText(); $('expModal').hidden = false; };
 $('expClose').onclick = () => $('expModal').hidden = true;
@@ -803,7 +845,403 @@ $('expDl').onclick = () => {
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 };
 
+// ---------- TAB sheet ----------
+function applyViewDom() {
+  const chords = view !== 'tab';
+  $('chordPane').hidden = !chords;
+  $('tabPane').hidden = chords;
+  const diagrams = $('diagramsCard');
+  if (diagrams) diagrams.hidden = !chords;
+  $('viewChords').classList.toggle('on', chords);
+  $('viewTab').classList.toggle('on', !chords);
+  $('viewChords').setAttribute('aria-selected', chords ? 'true' : 'false');
+  $('viewTab').setAttribute('aria-selected', chords ? 'false' : 'true');
+}
+function setView(next) {
+  if (!song) return;
+  view = next === 'tab' ? 'tab' : 'chords';
+  applyViewDom();
+  if (view === 'tab') {
+    renderTab();
+    lastTab = -1;
+    if (!song.tab && (audioMono || audioBlob) && !tabRunning) startTabTranscription();
+    else highlightTab($('audio').currentTime || 0);
+  } else tick();
+}
+function tabPitchName(midi) {
+  const names = viewFlats() ? NOTE_FLAT : NOTE_SHARP;
+  const n = ((Math.round(midi) % 12) + 12) % 12;
+  return names[n] + (Math.floor(Math.round(midi) / 12) - 1);
+}
+function ensureTabGrid() {
+  const div = song.tab.division || 2;
+  const need = Math.max(0, song.bounds.length - 1) * div;
+  if (!song.tab.slots) song.tab.slots = [];
+  while (song.tab.slots.length < need) song.tab.slots.push(null);
+}
+async function ensureMono() {
+  if (audioMono) return audioMono;
+  if (!audioBlob) return null;
+  progress('音声を準備中…', 0.04);
+  const ab = await audioBlob.arrayBuffer();
+  const buf = await decode(ab.slice(0));
+  audioMono = await toMono(buf);
+  return audioMono;
+}
+function noteTabProgress(text, p) {
+  progress(text, p);
+  const el = $('tabStatus');
+  if (el) el.textContent = text;
+}
+async function startTabTranscription() {
+  if (!song || tabRunning) return;
+  const hasNotes = song.tab && song.tab.slots && song.tab.slots.some(Boolean);
+  if (hasNotes && !confirm('採譜し直すと、タブ譜の手直しは消えます。続けますか？')) return;
+  let x;
+  try { x = await ensureMono(); }
+  catch (e) { console.error(e); toast('音声を読み直せませんでした'); $('progress').hidden = true; return; }
+  if (!x) {
+    $('tabStatus').textContent = 'この曲は音声が保存されていないため、自動採譜はできません。';
+    toast('音声がないため採譜できません');
+    return;
+  }
+  tabRunning = true;
+  $('btnTranscribe').disabled = true;
+  try {
+    noteTabProgress('タブ譜を作成中…', 0.06);
+    const opts = { bounds: song.bounds, bpm: song.bpm, transpose: song.transpose || 0, capo: song.capo || 0 };
+    const result = await runWorker(
+      { cmd: 'tab', x, sr: TARGET_SR, ...opts },
+      () => transcribeTab(x, TARGET_SR, { ...opts, onProgress: noteTabProgress }),
+      noteTabProgress
+    );
+    song.tab = { division: result.division || 2, slots: result.slots || [] };
+    ensureTabGrid();
+    const n = song.tab.slots.filter(Boolean).length;
+    const grid = song.tab.division === 4 ? '16分' : '8分';
+    $('tabStatus').textContent = n
+      ? `${n}音を採譜しました（${grid}グリッド）。マスをタップして直せます。`
+      : 'メロディが検出されませんでした。単音のリフやメロディ向けです。空いているマスから音符を追加できます。';
+    renderTab();
+    if (song.saved) saveQuiet();
+    toast(n ? 'タブ譜を作成しました' : 'メロディが検出されませんでした');
+  } catch (e) {
+    console.error(e);
+    toast('タブ譜の作成に失敗しました');
+    $('tabStatus').textContent = '採譜に失敗しました。もう一度試してください。';
+  } finally {
+    tabRunning = false;
+    $('btnTranscribe').disabled = false;
+    $('progress').hidden = true;
+  }
+}
+function renderTab() {
+  const box = $('tabSheet');
+  if (!box || !song) return;
+  const prev = lastTab;
+  box.innerHTML = '';
+  tabCells = [];
+  const btn = $('btnTranscribe');
+  const canAudio = !!(audioMono || audioBlob);
+  btn.hidden = !canAudio;
+  btn.textContent = song.tab ? '採譜し直す' : 'タブ譜を起こす';
+  if (!song.tab) {
+    $('tabStatus').textContent = canAudio
+      ? 'タブ譜はまだありません。「タブ譜を起こす」を押すと、読み込んだ音源からメロディを採譜します。'
+      : 'この曲は音声が保存されていないため、自動採譜はできません。';
+    return;
+  }
+  ensureTabGrid();
+  const div = song.tab.division || 2;
+  const nBeats = Math.max(0, song.bounds.length - 1);
+  const bars = trimTabBars(song, measureSpans(nBeats, song.downbeatIndex || 0, song.meter || 4));
+  const nNotes = song.tab.slots.filter(Boolean).length;
+  if (!tabRunning) {
+    const grid = div === 4 ? '16分' : '8分';
+    const base = `${grid}グリッド・${nNotes}音。数字をタップしてフレットや弦を変えられます。`;
+    const cur = $('tabStatus').textContent || '';
+    if (!/採譜しました|検出されません|失敗しました/.test(cur)) $('tabStatus').textContent = base;
+  }
+  if (!bars.length) {
+    box.innerHTML = '<p class="hint">表示できる小節がありません。</p>';
+    return;
+  }
+  const per = barsPerRow(div, window.innerWidth || 390);
+  const opts = { capo: song.capo || 0, transpose: song.transpose || 0 };
+  for (let li = 0; li < bars.length; li += per) {
+    const line = document.createElement('div');
+    line.className = 'tabline';
+    const grid = document.createElement('div');
+    grid.className = 'tabbars cols' + per;
+    for (let bi = li; bi < Math.min(bars.length, li + per); bi++) {
+      const [a, b] = bars[bi];
+      const cols = [];
+      for (let beat = Math.max(0, a); beat < Math.min(b, nBeats); beat++) {
+        for (let s = 0; s < div; s++) cols.push(beat * div + s);
+      }
+      if (!cols.length) continue;
+      const bar = document.createElement('div');
+      bar.className = 'tabbar';
+      const startBeat = Math.max(0, Math.min(a, song.bounds.length - 2));
+      const tSeek = song.bounds[Math.max(0, startBeat)] || 0;
+      const names = [];
+      for (let i = Math.max(0, a); i < Math.min(song.labels.length, b); i++) {
+        const lab = song.labels[i];
+        if (!lab || lab === 'N') continue;
+        const nm = show(lab);
+        if (nm && names[names.length - 1] !== nm) names.push(nm);
+      }
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'tabhead';
+      head.innerHTML = `<span class="bnum">${bi + 1}</span><span class="btime">${fmtTime(tSeek)}</span><span class="bch">${esc(names.join(' ') || '–')}</span>`;
+      head.setAttribute('aria-label', `${bi + 1}小節 ${fmtTime(tSeek)} ${names.join(' ')} ここから再生`);
+      head.onclick = () => seek(tSeek);
+      bar.appendChild(head);
+      const staff = document.createElement('div');
+      staff.className = 'tabstaff';
+      for (let string = 1; string <= 6; string++) {
+        const row = document.createElement('div');
+        row.className = 'tabrow';
+        const lab = document.createElement('span');
+        lab.className = 'tablab';
+        lab.textContent = TAB_LABELS[string - 1];
+        row.appendChild(lab);
+        const slots = document.createElement('div');
+        slots.className = 'tabslots';
+        slots.style.gridTemplateColumns = `repeat(${cols.length}, minmax(0, 1fr))`;
+        for (const index of cols) {
+          const slot = song.tab.slots[index];
+          const cell = document.createElement('button');
+          cell.type = 'button';
+          cell.className = 'tabcell';
+          cell.dataset.i = String(index);
+          if (index % div === 0) cell.classList.add('beat');
+          const fret = slot && slot.string === string ? soundingFret(slot, opts) : null;
+          const onString = fret != null && fret >= 0 && fret <= 24;
+          let orphan = false;
+          if (slot && slot.midi != null && !onString) {
+            const any = slot.string && soundingFret(slot, opts);
+            orphan = string === 3 && !(any != null && any >= 0 && any <= 24);
+          }
+          const occupied = slot && slot.midi != null;
+          if (onString) {
+            cell.classList.add('has');
+            const sp = document.createElement('span');
+            sp.textContent = String(fret);
+            cell.appendChild(sp);
+            cell.setAttribute('aria-label', `${STR_JA[string]} ${fret === 0 ? '開放' : fret + 'フレット'}`);
+          } else if (orphan) {
+            cell.classList.add('has', 'bad');
+            const sp = document.createElement('span');
+            sp.textContent = '?';
+            cell.appendChild(sp);
+            cell.setAttribute('aria-label', 'この音は今のカポでは届きません');
+          } else if (occupied) {
+            cell.classList.add('empty');
+            cell.setAttribute('aria-label', 'この拍の音を編集');
+          } else {
+            cell.classList.add('empty', 'rest');
+            cell.setAttribute('aria-label', '空のマスに音符を追加');
+          }
+          const idx = index;
+          const tapped = string;
+          cell.onclick = () => openTabEditor(idx, tapped);
+          slots.appendChild(cell);
+          tabCells.push({ index, el: cell, line, bar });
+        }
+        row.appendChild(slots);
+        staff.appendChild(row);
+      }
+      bar.appendChild(staff);
+      grid.appendChild(bar);
+    }
+    line.appendChild(grid);
+    box.appendChild(line);
+  }
+  if (prev >= 0) {
+    lastTab = -1;
+    for (const c of tabCells) if (c.index === prev) { c.el.classList.add('on'); c.bar.classList.add('on'); lastTab = prev; }
+  }
+}
+function highlightTab(t) {
+  if (!song || !song.tab || view !== 'tab') return;
+  const bi = beatAt(t);
+  const b0 = song.bounds[bi];
+  const b1 = song.bounds[bi + 1];
+  const div = song.tab.division || 2;
+  let sub = 0;
+  if (b1 > b0) {
+    sub = Math.floor(((t - b0) / (b1 - b0)) * div);
+    if (sub < 0) sub = 0;
+    if (sub >= div) sub = div - 1;
+  }
+  const idx = bi * div + sub;
+  if (idx !== lastTab) {
+    for (const c of tabCells) c.el.classList.toggle('on', c.index === idx);
+    document.querySelectorAll('#tabSheet .tabbar.on').forEach(el => el.classList.remove('on'));
+    const hit = tabCells.find(c => c.index === idx);
+    if (hit) hit.bar.classList.add('on');
+    lastTab = idx;
+    placedTab = -1;
+  }
+  // Same follow rules as the chord sheet: one placement per column, and only
+  // while audio is actually playing, so a paused tick cannot skip the scroll.
+  if (idx >= 0 && idx !== placedTab && $('follow').checked && !$('audio').paused) {
+    const hit = tabCells.find(c => c.index === idx);
+    if (hit && placeActive(hit.line) !== false) placedTab = idx;
+  }
+}
+let tabEdit = null;
+function editorOpts() { return { capo: song.capo || 0, transpose: song.transpose || 0 }; }
+function openTabEditor(index, tappedString) {
+  if (!song || !song.tab) return;
+  const opts = editorOpts();
+  const slot = song.tab.slots[index];
+  let string = tappedString || 1;
+  let fret = 0;
+  let isNew = !slot;
+  if (slot && slot.midi != null) {
+    const current = slot.string ? soundingFret(slot, opts) : null;
+    if (slot.string && current != null && current >= 0 && current <= 24) {
+      string = slot.string;
+      fret = current;
+    } else {
+      const alts = positionsFor(slot.midi, { ...opts, maxFret: 24 });
+      if (alts.length) { string = alts[0].string; fret = alts[0].fret; }
+    }
+    isNew = false;
+  } else {
+    for (let i = index - 1; i >= 0; i--) {
+      const prev = song.tab.slots[i];
+      if (!prev) continue;
+      const alts = positionsFor(prev.midi, { ...opts, maxFret: 24 });
+      const same = alts.find(p => p.string === string);
+      if (same) fret = same.fret;
+      else if (alts[0]) { string = alts[0].string; fret = alts[0].fret; }
+      break;
+    }
+  }
+  tabEdit = { index, string, fret, isNew };
+  paintTabEditor();
+  $('tabModal').hidden = false;
+}
+function paintTabEditor() {
+  if (!tabEdit) return;
+  const { index, string, fret, isNew } = tabEdit;
+  const opts = editorOpts();
+  const div = song.tab.division || 2;
+  const beat = Math.floor(index / div);
+  $('tabEditTitle').textContent = isNew ? '音符を追加' : 'タブを編集';
+  const midi = concertMidi(string, fret, opts);
+  $('tabEditInfo').textContent = `${fmtTime(song.bounds[beat] || 0)} ・ ${STR_JA[string]} ・ ${fret === 0 ? '開放' : fret + 'フレット'} ・ ${tabPitchName(midi)}`;
+  $('fretInput').value = String(fret);
+  $('tabDelete').hidden = !!isNew;
+  const quick = $('fretQuick');
+  quick.innerHTML = '';
+  for (let f = 0; f <= 12; f++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = String(f);
+    if (f === fret) b.className = 'on';
+    b.setAttribute('aria-label', f === 0 ? '開放' : f + 'フレット');
+    b.onclick = () => setEditorFret(f);
+    quick.appendChild(b);
+  }
+  const moves = $('tabMoves');
+  moves.innerHTML = '';
+  const alts = positionsFor(midi, { ...opts, maxFret: 24 }).filter(p => p.string !== string);
+  if (!alts.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = '同じ音程で弾ける他の弦はありません。';
+    moves.appendChild(p);
+  } else {
+    for (const p of alts) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const label = p.fret === 0 ? '開放' : p.fret + 'フレット';
+      b.textContent = `${STR_JA[p.string]} ・ ${label}`;
+      b.onclick = () => {
+        tabEdit.string = p.string;
+        tabEdit.fret = p.fret;
+        tabEdit.isNew = false;
+        commitTabEdit();
+        paintTabEditor();
+      };
+      moves.appendChild(b);
+    }
+  }
+}
+function setEditorFret(f) {
+  if (!tabEdit) return;
+  const n = Math.max(0, Math.min(24, f | 0));
+  tabEdit.fret = n;
+  tabEdit.isNew = false;
+  commitTabEdit();
+  paintTabEditor();
+}
+function readEditorFret() {
+  const v = parseInt($('fretInput').value, 10);
+  if (!Number.isFinite(v)) return null;
+  return Math.max(0, Math.min(24, v));
+}
+function commitTabEdit() {
+  if (!tabEdit || !song.tab) return;
+  const fret = tabEdit.fret;
+  const midi = concertMidi(tabEdit.string, fret, editorOpts());
+  song.tab.slots[tabEdit.index] = { midi, string: tabEdit.string, lock: true };
+  const keep = tabEdit.index;
+  renderTab();
+  lastTab = -1;
+  highlightTab($('audio').currentTime || 0);
+  if (lastTab < 0) {
+    for (const c of tabCells) if (c.index === keep) c.el.classList.add('on');
+  }
+  if (song.saved) saveQuiet();
+}
+$('viewChords').onclick = () => setView('chords');
+$('viewTab').onclick = () => setView('tab');
+$('btnTranscribe').onclick = () => startTabTranscription();
+$('btnTabExport').onclick = () => {
+  if (!song || !song.tab) { toast('まだタブ譜がありません'); return; }
+  $('expText').value = exportTabText();
+  $('expModal').hidden = false;
+};
+$('fretDown').onclick = () => { if (tabEdit) setEditorFret(tabEdit.fret - 1); };
+$('fretUp').onclick = () => { if (tabEdit) setEditorFret(tabEdit.fret + 1); };
+$('fretInput').addEventListener('change', () => {
+  if (!tabEdit || $('tabModal').hidden) return;
+  const v = readEditorFret();
+  if (v == null) { toast('フレットは0〜24の整数です'); paintTabEditor(); return; }
+  setEditorFret(v);
+});
+$('tabApply').onclick = () => {
+  if (!tabEdit) return;
+  const v = readEditorFret();
+  if (v == null) { toast('フレットは0〜24の整数です'); return; }
+  tabEdit.fret = v;
+  tabEdit.isNew = false;
+  commitTabEdit();
+  $('tabModal').hidden = true;
+};
+$('tabCancel').onclick = () => { $('tabModal').hidden = true; };
+$('tabDelete').onclick = () => {
+  if (!tabEdit || !song.tab) return;
+  song.tab.slots[tabEdit.index] = null;
+  $('tabModal').hidden = true;
+  renderTab();
+  if (song.saved) saveQuiet();
+};
+$('tabModal').addEventListener('click', (e) => { if (e.target === $('tabModal')) $('tabModal').hidden = true; });
+let tabResize = 0;
+window.addEventListener('resize', () => {
+  if (view !== 'tab' || !song || !song.tab) return;
+  clearTimeout(tabResize);
+  tabResize = setTimeout(() => { renderTab(); lastTab = -1; highlightTab($('audio').currentTime || 0); }, 150);
+});
+
 // ---------- service worker ----------
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 // expose for debugging/tests
-window.__chordapp = { get song() { return song; }, exportText, processAudio, decode, setSong };
+window.__chordapp = { get song() { return song; }, exportText, exportTabText, processAudio, decode, setSong };

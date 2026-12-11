@@ -92,7 +92,7 @@ textarea{width:100%;font:inherit;font-size:15px;border:1px solid var(--line);bor
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .actions button{flex:1;min-width:30%}
 .foot{font-size:11px;color:var(--sub);text-align:center;margin-top:16px}
-.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:40;display:flex;align-items:flex-end;justify-content:center}
 .modal[hidden]{display:none}
 .sheetbox{background:var(--card);width:100%;max-width:640px;border-radius:16px 16px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px);max-height:88vh;overflow-x:hidden;overflow-y:auto}
 .voicerow{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;width:100%;max-width:100%;min-width:0;padding:2px 2px 12px}
@@ -113,5 +113,38 @@ textarea{width:100%;font:inherit;font-size:15px;border:1px solid var(--line);bor
 .lib li{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
 .lib li .nm{flex:1;cursor:pointer}
 .lib li .nm small{display:block;color:var(--sub);font-size:11px}
+.viewtoggle{display:flex;gap:6px;margin:0 0 10px;min-width:0;max-width:100%}
+.viewtoggle button{flex:1 1 0;min-width:0;font-weight:700;padding:10px 8px}
+.viewtoggle button.on{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+#chordPane,#tabPane,#tabSheet,.tabline,.tabbars,.tabbar,.tabstaff,.tabrow,.tabslots{min-width:0;max-width:100%}
+.tabsheet{display:flex;flex-direction:column;gap:8px;max-width:100%;overflow:hidden;user-select:none}
+.tabline{scroll-margin-top:var(--follow-top,240px);scroll-margin-bottom:var(--follow-bottom,28px)}
+.tabbars{display:grid;gap:6px}
+.tabbars.cols1{grid-template-columns:minmax(0,1fr)}
+.tabbars.cols2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tabbars.cols4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.tabbar{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tabbar.on{box-shadow:inset 0 0 0 2px var(--accent)}
+button.tabhead{display:flex;align-items:center;gap:4px;width:100%;min-width:0;max-width:100%;border:none;border-radius:0;background:var(--bg);padding:7px 6px;font-weight:700;text-align:left;touch-action:manipulation}
+.tabhead .bnum{font-size:12px;font-weight:800;color:var(--ink);flex:none}
+.tabhead .btime{font-size:10px;color:var(--sub);font-variant-numeric:tabular-nums;flex:none}
+.tabhead .bch{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;text-align:right}
+.tabrow{display:grid;grid-template-columns:14px minmax(0,1fr);align-items:stretch}
+.tablab{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:var(--sub);display:flex;align-items:center;justify-content:center}
+.tabslots{display:grid;min-width:0}
+button.tabcell{position:relative;height:34px;min-width:0;max-width:100%;padding:0;border:none;border-radius:0;background:transparent;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700;line-height:1;color:var(--ink);touch-action:manipulation}
+button.tabcell.beat{box-shadow:inset 1px 0 0 var(--line)}
+button.tabcell::before{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:var(--sub);opacity:.5;pointer-events:none}
+button.tabcell span{position:relative;z-index:1;background:var(--card);padding:0 1px;max-width:100%}
+button.tabcell.on{background:var(--now)}
+button.tabcell.on span{background:var(--now)}
+button.tabcell.on::before{opacity:.25}
+button.tabcell.bad span{color:var(--accent)}
+.tabactions{margin-top:8px}
+.fretstep{display:flex;align-items:center;justify-content:center;gap:12px;margin:8px 0 4px;max-width:100%}
+#fretInput{width:4.2em;max-width:28vw;font-size:28px;font-weight:800;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+#fretQuick button{min-width:40px;min-height:44px;padding:6px 0}
+.strmoves{display:flex;flex-direction:column;gap:8px;margin:4px 0 12px;min-width:0;max-width:100%}
+.strmoves button{min-height:44px;text-align:left;font-weight:700;width:100%;max-width:100%}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:30}
 code{background:var(--bg);padding:1px 4px;border-radius:4px}
