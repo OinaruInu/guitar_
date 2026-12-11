@@ -1,5 +1,7 @@
 // Chord detection engine — runs fully in the browser (and in Node for tests).
 // No network, no external libraries.
+// Front end: downsample → STFT → harmonic/percussive separation → chroma from
+// the harmonic spectrogram and beats from the percussive onset.
 
 export const NOTE_SHARP = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 export const NOTE_FLAT  = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
@@ -72,39 +74,19 @@ function hann(n) {
 }
 
 // ---------- Onset envelope / tempo / beats ----------
-function onsetEnvelope(x, sr) {
-  const N = 1024, hop = 256;
-  const fft = new FFT(N), win = hann(N);
-  const nb = Math.min(N / 2, Math.floor(6000 * N / sr));
-  const frames = Math.max(0, Math.floor((x.length - N) / hop) + 1);
-  const env = new Float64Array(frames);
-  const buf = new Float64Array(N), mag = new Float64Array(N / 2 + 1);
-  let prev = new Float64Array(nb), cur = new Float64Array(nb);
-  for (let f = 0; f < frames; f++) {
-    const o = f * hop;
-    for (let i = 0; i < N; i++) buf[i] = x[o + i] * win[i];
-    fft.mag(buf, mag);
-    let s = 0;
-    for (let k = 1; k < nb; k++) {
-      cur[k] = Math.log(1 + 1000 * mag[k]);
-      const d = cur[k] - prev[k];
-      if (d > 0 && f > 0) s += d;
-    }
-    env[f] = s;
-    const t = prev; prev = cur; cur = t;
-  }
-  // subtract local mean, half-wave rectify
-  const W = Math.round(0.25 * sr / hop);
+// Half-wave envelope with the local mean removed, so tempo sees peaks not sustain.
+function shapeEnvelope(env, fps) {
+  const frames = env.length;
+  const W = Math.max(1, Math.round(0.25 * fps));
   const out = new Float64Array(frames);
-  let acc = 0;
   const pre = new Float64Array(frames + 1);
-  for (let i = 0; i < frames; i++) { acc += env[i]; pre[i + 1] = acc; }
+  for (let i = 0; i < frames; i++) pre[i + 1] = pre[i] + env[i];
   for (let i = 0; i < frames; i++) {
     const a = Math.max(0, i - W), b = Math.min(frames, i + W + 1);
     const m = (pre[b] - pre[a]) / (b - a);
     out[i] = Math.max(0, env[i] - m);
   }
-  return { env: out, fps: sr / hop, hop, N };
+  return out;
 }
 
 function estimatePeriod(env, fps) {
@@ -122,7 +104,12 @@ function estimatePeriod(env, fps) {
   let best = -Infinity, bestL = minLag;
   for (let l = minLag; l <= maxLag; l++) {
     const bpm = 60 * fps / l;
-    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 110) / 0.9, 2));
+    // Prefer a quarter-note tempo in 70–160. Outside that, only a strong
+    // autocorrelation survives, and the octave fold below pulls it back in.
+    let w;
+    if (bpm >= 70 && bpm <= 160) w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 108) / 0.8, 2));
+    else if (bpm < 70) w = 0.42 * Math.exp(-0.5 * Math.pow(Math.log2(Math.max(bpm, 1) / 70) / 0.38, 2));
+    else w = 0.42 * Math.exp(-0.5 * Math.pow(Math.log2(bpm / 160) / 0.38, 2));
     const v = (ac[l] + 0.5 * (ac[2 * l] || 0)) * w;
     if (v > best) { best = v; bestL = l; }
   }
@@ -133,7 +120,42 @@ function estimatePeriod(env, fps) {
     const d = a - 2 * b + c;
     if (d < 0) p = bestL + 0.5 * (a - c) / d;
   }
-  return p;
+  return foldTempoOctave(p, ac, fps, minLag, maxLag);
+}
+
+// If the best lag lands outside 70–160 BPM, take the half or double period
+// when that octave is inside the band and still correlates.
+function foldTempoOctave(lag, ac, fps, minLag, maxLag) {
+  let l = lag;
+  const bpm = 60 * fps / l;
+  const base = ac[Math.max(0, Math.min(ac.length - 1, Math.round(l)))] || 0;
+  if (bpm > 160) {
+    const l2 = l * 2;
+    const i2 = Math.round(l2);
+    if (i2 >= minLag && i2 <= maxLag && (ac[i2] || 0) > 0.4 * (base || 1e-9)) l = l2;
+  } else if (bpm < 70 && bpm > 0) {
+    const l2 = l / 2;
+    const i2 = Math.round(l2);
+    if (i2 >= minLag && i2 <= maxLag && (ac[i2] || 0) > 0.46 * (base || 1e-9)) l = l2;
+  }
+  return l;
+}
+
+// Nudge each beat onto the nearest onset so a window does not sit across a hit.
+function snapBeats(frames, env, period) {
+  const rad = Math.max(1, Math.round(period * 0.12));
+  const out = new Array(frames.length);
+  let prev = -1;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    let best = f, bv = -Infinity;
+    const a = Math.max(prev + 1, f - rad), b = Math.min(env.length - 1, f + rad);
+    for (let j = a; j <= b; j++) if (env[j] >= bv) { bv = env[j]; best = j; }
+    if (best <= prev) best = Math.min(env.length - 1, Math.max(prev + 1, f));
+    out[i] = best;
+    prev = best;
+  }
+  return out;
 }
 
 function trackBeats(env, period) {
@@ -170,31 +192,116 @@ function trackBeats(env, period) {
 }
 
 // ---------- Chroma ----------
-function peaksToChroma(mag, sr, N, tuning, chroma, bass) {
-  const kmin = Math.max(2, Math.floor(50 * N / sr)), kmax = Math.min(N / 2 - 2, Math.ceil(2100 * N / sr));
+// Chord energy lives in roughly 65 Hz–2 kHz. Above ~1.2 kHz, vocals, cymbals
+// and distortion harmonics take over, so that region is faded out. Bass chroma
+// stays in 55–250 Hz and ignores the sub-55 Hz kick thump.
+function chordBand(f) {
+  if (f < 55 || f > 2300) return 0;
+  if (f < 65) return (f - 55) / 10;
+  if (f <= 1200) return 1;
+  // Gentle: still ~0.45 at 2 kHz, gone by 2.3 kHz. Guitar harmonics stay;
+  // cymbal hash and screaming distortion do not.
+  if (f <= 2000) {
+    const t = (f - 1200) / 800;
+    return 1 - 0.55 * (0.5 - 0.5 * Math.cos(Math.PI * t));
+  }
+  return 0.45 * (2300 - f) / 300;
+}
+function bassBand(f) {
+  // About E2–D3 at full weight, then a short tail so the octave of a low bass
+  // note still counts (C/G needs G3). Cut below 55 Hz (kick) and above ~210 Hz
+  // so a chord-tone fifth in the midrange is not labeled as the bass.
+  if (f < 55 || f > 210) return 0;
+  if (f < 65) return (f - 55) / 10;
+  if (f <= 147) return 1;
+  return Math.max(0, (207 - f) / 60);
+}
+
+let _whiten = null;
+function whitenScratch(n) {
+  if (!_whiten || _whiten.n < n) {
+    _whiten = { n, logm: new Float64Array(n), pre: new Float64Array(n + 1), white: new Float64Array(n) };
+  }
+  return _whiten;
+}
+
+function l2norm(v) {
+  let n = 0;
+  for (let i = 0; i < v.length; i++) n += v[i] * v[i];
+  n = Math.sqrt(n);
+  if (n > 1e-12) { const inv = 1 / n; for (let i = 0; i < v.length; i++) v[i] *= inv; }
+  return n;
+}
+
+// Log-magnitude excess over a local average, so a broadband floor (hats, hiss,
+// distorted fuzz) cannot pile the same bias into every pitch class.
+function spectralWhiten(mag, kLo, kHi, sr, N) {
+  const sc = whitenScratch(kHi + 2);
+  const logm = sc.logm, pre = sc.pre, white = sc.white;
+  let rawMax = 0;
+  for (let k = kLo; k <= kHi; k++) if (mag[k] > rawMax) rawMax = mag[k];
+  const floor = rawMax * 1e-8 + 1e-18;
+  for (let k = kLo; k <= kHi; k++) logm[k] = Math.log(mag[k] + floor);
+  pre[kLo] = 0;
+  for (let k = kLo; k <= kHi; k++) pre[k + 1] = pre[k] + logm[k];
+  const radius = Math.max(4, Math.round(280 * N / sr));
+  // Peaky guitar spectra need only a little tilt removal. A flat, noisy
+  // magnitude (drums, distortion, hiss) gets a stronger whitening.
+  let arith = 0, logSum = 0, cnt = 0;
+  for (let k = kLo; k <= kHi; k += 2) {
+    const v = mag[k] + floor;
+    arith += v; logSum += Math.log(v); cnt++;
+  }
+  const flat = Math.exp(logSum / cnt) / (arith / cnt + 1e-18);
+  // Tonal guitar is already a set of peaks; whitening it reshuffles qualities.
+  // Flatten the floor only when the frame is actually noisy.
+  const tilt = flat > 0.32 ? 0.55 : 0;
+  for (let k = kLo; k <= kHi; k++) {
+    const a = Math.max(kLo, k - radius), b = Math.min(kHi, k + radius);
+    const geo = Math.exp((pre[b + 1] - pre[a]) / (b - a + 1));
+    white[k] = mag[k] / Math.pow(geo + floor, tilt);
+  }
+  return white;
+}
+
+function peaksToChroma(mag, sr, N, tuning, chroma, bass, noisy) {
+  const kmin = Math.max(2, Math.floor((noisy ? 55 : 50) * N / sr));
+  const kmax = Math.min(mag.length - 2, N / 2 - 2, Math.ceil((noisy ? 2000 : 2100) * N / sr));
+  if (kmax <= kmin + 2) return 0;
   let mx = 0;
   for (let k = kmin; k <= kmax; k++) if (mag[k] > mx) mx = mag[k];
   if (mx <= 0) return 0;
-  const thr = mx * 0.015;
+  // Noisy frames are whitened so a broadband floor cannot vote for every pitch.
+  const white = noisy ? spectralWhiten(mag, kmin, kmax, sr, N) : null;
+  let wMax = mx;
+  if (white) {
+    wMax = 0;
+    for (let k = kmin; k <= kmax; k++) if (white[k] > wMax) wMax = white[k];
+    if (wMax <= 0) return 0;
+  }
+  const thr = noisy ? wMax * 0.02 : mx * 0.015;
   let energy = 0;
   for (let k = kmin; k <= kmax; k++) {
     const b = mag[k];
-    if (b < thr || b < mag[k - 1] || b < mag[k + 1]) continue;
+    const ampSrc = white ? white[k] : b;
+    if (ampSrc < thr || b < mag[k - 1] || b < mag[k + 1]) continue;
     const la = Math.log(mag[k - 1] + 1e-12), lb = Math.log(b + 1e-12), lc = Math.log(mag[k + 1] + 1e-12);
     const den = la - 2 * lb + lc;
     const delta = den < 0 ? 0.5 * (la - lc) / den : 0;
     const f = (k + delta) * sr / N;
+    if (!(f > 0)) continue;
     const midi = 69 + 12 * Math.log2(f / 440) - tuning;
     const r = Math.round(midi), dev = Math.abs(midi - r);
     if (dev > 0.4) continue;
-    const a = Math.log(1 + 30 * b / mx) * (1 - dev / 0.5);
+    const a = Math.log(1 + 30 * ampSrc / (white ? wMax : mx)) * (1 - dev / 0.5);
+    if (a <= 0) continue;
     const pc = ((r % 12) + 12) % 12;
-    // frequency weighting: fade below E2 and above C7
     let w = 1;
     if (r < 40) w = Math.max(0, (r - 30) / 10);
     if (r > 84) w = Math.max(0, 1 - (r - 84) / 12);
-    chroma[pc] += a * w;
-    if (bass && r >= 36 && r <= 55) bass[pc] += a * (r <= 50 ? 1 : (56 - r) / 6);
+    if (noisy) w *= chordBand(f);
+    if (w > 0) chroma[pc] += a * w;
+    if (bass && r >= 36 && r <= 55 && f >= 55) bass[pc] += a * (r <= 50 ? 1 : (56 - r) / 6) * (noisy ? bassBand(f) : 1);
     energy += a;
   }
   return energy;
@@ -227,22 +334,185 @@ function estimateTuning(x, sr) {
   return Math.atan2(sy, sx) / (2 * Math.PI);
 }
 
-function chromagram(x, sr, tuning, onProgress) {
-  const N = sr > 30000 ? 16384 : 8192, hop = N / 8;
-  const fft = new FFT(N), win = hann(N), buf = new Float64Array(N), mag = new Float64Array(N / 2 + 1);
-  const frames = Math.max(1, Math.floor((x.length - N) / hop) + 1);
-  const C = [], B = [], E = [], T = [];
+// 2:1 decimation with a short lowpass so the STFT can run near 11 kHz.
+function decimate2(x) {
+  const n = x.length >> 1;
+  const y = new Float64Array(n);
+  if (n === 0) return y;
+  y[0] = x[0];
+  for (let i = 1; i < n - 1; i++) {
+    const o = i << 1;
+    y[i] = (x[o - 1] + 2 * x[o] + x[o + 1]) * 0.25;
+  }
+  if (n > 1) y[n - 1] = x[Math.min(x.length - 1, (n - 1) << 1)];
+  return y;
+}
+function toWorkingRate(x, sr) {
+  let y = x, s = sr, guard = 0;
+  // 22 kHz is already the app's analysis rate; decimating it blurs the #5 and
+  // b5 enough that aug / 7sus4 / m7-5 collapse into the plain triad. Only
+  // fold rates above that (44.1k / 48k mic audio).
+  while (s > 24000 && guard++ < 4) { y = decimate2(y); s *= 0.5; }
+  return { x: y, sr: s };
+}
+
+// Sliding median. `get(i)` is clamped by the caller; values are copied exactly
+// so removing the outgoing sample by identity is safe.
+function slidingMedian(n, radius, get, put) {
+  const w = radius * 2 + 1;
+  const win = new Float64Array(w);
+  const at = (i) => get(i < 0 ? 0 : i >= n ? n - 1 : i);
+  for (let j = 0; j < w; j++) win[j] = at(j - radius);
+  win.sort((a, b) => a - b);
+  put(0, win[radius]);
+  for (let i = 1; i < n; i++) {
+    const old = at(i - 1 - radius);
+    const neu = at(i + radius);
+    let r = 0;
+    while (r < w && win[r] !== old) r++;
+    if (r === w) {
+      for (let j = 0; j < w; j++) win[j] = at(i - radius + j);
+      win.sort((a, b) => a - b);
+    } else {
+      for (let j = r; j < w - 1; j++) win[j] = win[j + 1];
+      let p = w - 2;
+      while (p >= 0 && win[p] > neu) { win[p + 1] = win[p]; p--; }
+      win[p + 1] = neu;
+    }
+    put(i, win[radius]);
+  }
+}
+
+// One STFT. Harmonic mask = time-median² / (time-median² + freq-median²),
+// percussive mask is the complement. Chroma is read from the harmonic
+// magnitude only; the onset envelope is mostly the percussive flux.
+function frontEnd(x, sr, onProgress) {
+  let { x: y, sr: sr2 } = toWorkingRate(x, sr);
+  const N = sr2 > 16000 ? 8192 : 4096, hop = N / 8;
+  if (y.length < N) {
+    const pad = new Float64Array(N);
+    pad.set(y.subarray(0, Math.min(N, y.length)));
+    y = pad;
+  }
+  const tuning = estimateTuning(y, sr2);
+  const frames = Math.max(1, Math.floor((y.length - N) / hop) + 1);
+  const kHi = Math.min(N / 2 - 2, Math.ceil(3600 * N / sr2));
+  const nBins = kHi + 1;
+  const mags = new Float32Array(frames * nBins);
+  const harmMed = new Float32Array(frames * nBins);
+  const fft = new FFT(N), win = hann(N);
+  const buf = new Float64Array(N), full = new Float64Array(N / 2 + 1);
+  const T = new Float64Array(frames);
   for (let f = 0; f < frames; f++) {
     const o = f * hop;
-    let rms = 0;
-    for (let i = 0; i < N; i++) { const v = (x[o + i] || 0); buf[i] = v * win[i]; rms += v * v; }
-    fft.mag(buf, mag);
-    const c = new Float64Array(12), b = new Float64Array(12);
-    peaksToChroma(mag, sr, N, tuning, c, b);
-    C.push(c); B.push(b); E.push(Math.sqrt(rms / N)); T.push((o + N / 2) / sr);
-    if (onProgress && f % 200 === 0) onProgress(f / frames);
+    for (let i = 0; i < N; i++) {
+      const v = y[o + i] || 0;
+      buf[i] = v * win[i];
+    }
+    fft.mag(buf, full);
+    const row = f * nBins;
+    for (let k = 0; k < nBins; k++) mags[row + k] = full[k];
+    T[f] = (o + N / 2) / sr2;
+    if (onProgress && (f & 127) === 0) onProgress(0.15 * f / frames);
   }
-  return { C, B, E, T, hop, N };
+  // Median along time → harmonic enhancement. ~230 ms at this hop.
+  const tRadius = 2;
+  for (let k = 0; k < nBins; k++) {
+    slidingMedian(frames, tRadius, (i) => mags[i * nBins + k], (i, v) => { harmMed[i * nBins + k] = v; });
+  }
+  const fRadius = 5; // ~27 Hz; wider than a harmonic peak, narrower than a cymbal
+  const percMed = new Float64Array(nBins);
+  const harm = new Float64Array(nBins);
+  const prevP = new Float64Array(nBins);
+  const prevH = new Float64Array(nBins);
+  const flux = new Float64Array(frames);
+  const C = new Float64Array(frames * 12);
+  const B = new Float64Array(frames * 12);
+  const CE = new Float64Array(frames);
+  const c = new Float64Array(12), b = new Float64Array(12);
+  for (let f = 0; f < frames; f++) {
+    const row = f * nBins;
+    slidingMedian(nBins, fRadius, (i) => mags[row + i], (i, v) => { percMed[i] = v; });
+    let fp = 0, fh = 0;
+    for (let k = 0; k < nBins; k++) {
+      const S = mags[row + k];
+      const H = harmMed[row + k], P = percMed[k];
+      const h2 = H * H, p2 = P * P;
+      const den = h2 + p2 + 1e-18;
+      let mh = h2 / den;
+      // A narrow spectral peak is a note, even during the attack when the
+      // time-median has not caught up. Keep it in the harmonic spectrum.
+      // Broadband bins (drums, hiss) stay with the percussive mask.
+      if (k > 0 && k + 1 < nBins && S >= mags[row + k - 1] && S >= mags[row + k + 1]) mh = Math.max(mh, 0.92);
+      const hs = S * mh;
+      const ps = S * (1 - mh);
+      harm[k] = hs;
+      if (k > 0 && f > 0) {
+        const lp = Math.log1p(80 * ps), lh = Math.log1p(80 * hs);
+        const dp = lp - prevP[k], dh = lh - prevH[k];
+        if (dp > 0) fp += dp;
+        if (dh > 0) fh += dh;
+        prevP[k] = lp; prevH[k] = lh;
+      } else if (k > 0) {
+        prevP[k] = Math.log1p(80 * ps);
+        prevH[k] = Math.log1p(80 * hs);
+      }
+    }
+    // Drums dominate the percussive flux. Pure guitar (no broadband attack)
+    // still moves the harmonic flux, so acoustic tracks keep a beat grid.
+    flux[f] = fp + 0.42 * fh;
+    c.fill(0); b.fill(0);
+    // Tonal frames use the raw peaks (clean guitar stays put). Noisy frames
+    // use the harmonic spectrum so drums and hiss never become a chord tone.
+    let spec = 0, tones = 0;
+    const row0 = f * nBins;
+    for (let k = 2; k < nBins; k += 2) {
+      const v = mags[row0 + k] + 1e-12;
+      spec += v; tones += Math.log(v);
+    }
+    const nS = (nBins - 2) / 2;
+    const frameFlat = Math.exp(tones / nS) / (spec / nS + 1e-18);
+    const noisy = frameFlat > 0.32;
+    const src = noisy ? harm : mags.subarray(row0, row0 + nBins);
+    const e = peaksToChroma(src, sr2, N, tuning, c, b, noisy);
+    if (e > 0) {
+      // Log-compression above already normalizes each frame to its own peak.
+      // Leave the loudness in the vector so a strum outweighs a quiet tail.
+      // A bass vector that is only dust (kick leak) is dropped.
+      let craw = 0, braw = 0;
+      for (let i = 0; i < 12; i++) { craw += c[i]; braw += b[i]; }
+      if (!(braw > 0.02 * Math.max(craw, 1e-9))) b.fill(0);
+    }
+    C.set(c, f * 12);
+    B.set(b, f * 12);
+    CE[f] = e;
+    if (onProgress && (f & 127) === 0) onProgress(0.15 + 0.75 * f / frames);
+  }
+  const fps = sr2 / hop;
+  return { C, B, CE, T, env: shapeEnvelope(flux, fps), fps, hop, N, sr: sr2, tuning, frames };
+}
+
+// Mean of the energetic frames. One loud outlier frame (a hit that survived
+// the harmonic mask) is left out when there are enough frames. Per-bin
+// medians were dropping color tones that are simply a bit uneven across the
+// beat, which turned aug and m7-5 back into plain triads.
+function meanRows(flat, dim, idx, ce) {
+  const out = new Float64Array(dim);
+  if (!idx.length) return out;
+  let ids = idx;
+  if (ce && idx.length >= 6) {
+    let loud = idx[0];
+    for (let i = 1; i < idx.length; i++) if (ce[idx[i]] > ce[loud]) loud = idx[i];
+    ids = [];
+    for (let i = 0; i < idx.length; i++) if (idx[i] !== loud) ids.push(idx[i]);
+  }
+  for (let j = 0; j < ids.length; j++) {
+    const o = ids[j] * dim;
+    for (let i = 0; i < dim; i++) out[i] += flat[o + i];
+  }
+  const inv = 1 / ids.length;
+  for (let i = 0; i < dim; i++) out[i] *= inv;
+  return out;
 }
 
 // ---------- Templates ----------
@@ -409,12 +679,36 @@ function pickSlash(root, qi, bb) {
   const ratio = peak / (rootE + 1e-12);
   const margin = peak / (second + 1e-12);
   const share = peak / sum;
-  const minRatio = isTone ? 1.22 : 1.45;
-  const minMargin = isTone ? 1.12 : 1.22;
-  const minShare = isTone ? 0.30 : 0.38;
+  // A flat bass chroma (kick + vocal lows + passing bass) must clear a higher
+  // bar. A single sustained bass note is peaky and keeps the original gates.
+  const ent = chromaFlatness(bb);
+  const strict = ent > 0.7 ? Math.min(1, (ent - 0.7) / 0.25) : 0;
+  // A perfect 5th is usually the chord's own 5th. Real fifth-bass grips
+  // (C/G, F/C) put almost all of the low energy on that note, so the margin
+  // over the root and the share of the bass chroma are both wide. A mix that
+  // merely has a strong 5th string does not.
+  const fifth = iv === 7;
+  if (fifth && (margin < 1.2 || share < 0.38)) return null;
+  const minRatio = (isTone ? 1.22 : 1.45) * (1 + 0.45 * strict);
+  const minMargin = (isTone ? 1.12 : 1.22) * (1 + 0.35 * strict);
+  const minShare = (isTone ? 0.30 : 0.38) + 0.12 * strict;
   if (ratio < minRatio || margin < minMargin || share < minShare) return null;
   return peakPc;
 }
+function chromaFlatness(v) {
+  let s = 0;
+  for (let i = 0; i < 12; i++) if (v[i] > 0) s += v[i];
+  if (s <= 1e-12) return 1;
+  let h = 0;
+  for (let i = 0; i < 12; i++) {
+    if (v[i] <= 0) continue;
+    const p = v[i] / s;
+    h -= p * Math.log(p);
+  }
+  return h / Math.log(12);
+}
+// Qualities that a vocal passing tone or a leftover overtone can fake.
+const RARE_ID = new Set(['6', 'm6', 'add9', '7sus4', 'dim', 'aug', 'm7-5', 'dim7']);
 const QINDEX = {};
 QUALITIES.forEach((q, i) => { QINDEX[q.id] = i; });
 // Am/G and G/F# are the triad with the 7th in the bass. When that is what the
@@ -435,16 +729,17 @@ export function analyze(x, sr, opts = {}) {
   const prog = opts.onProgress || (() => {});
   const duration = x.length / sr;
   prog('テンポを解析中…', 0.05);
-  const on = onsetEnvelope(x, sr);
-  const period = estimatePeriod(on.env, on.fps);
+  const cg = frontEnd(x, sr, (p) => prog(p < 0.2 ? 'テンポを解析中…' : '和音を解析中…', Math.min(0.8, 0.05 + p)));
+  const tuning = cg.tuning;
+  const period = estimatePeriod(cg.env, cg.fps);
   let beatTimes = [];
   let bpm = null;
   if (period) {
-    bpm = 60 * on.fps / period;
-    const bf = trackBeats(on.env, period);
-    beatTimes = bf.map(f => (f * on.hop + on.N / 2) / sr);
+    bpm = 60 * cg.fps / period;
+    const bf = snapBeats(trackBeats(cg.env, period), cg.env, period);
+    beatTimes = bf.map(f => (f >= 0 && f < cg.T.length) ? cg.T[f] : f / cg.fps);
   }
-  const beatPeriod = period ? period / on.fps : 0.5;
+  const beatPeriod = period ? period / cg.fps : 0.5;
   if (beatTimes.length < 2) {
     beatTimes = [];
     for (let t = 0; t < duration; t += beatPeriod) beatTimes.push(t);
@@ -459,33 +754,45 @@ export function analyze(x, sr, opts = {}) {
   for (const b of beatTimes) if (b < duration) bounds.push(b);
   bounds.push(duration);
 
-  prog('チューニングを推定中…', 0.15);
-  const tuning = estimateTuning(x, sr);
-  prog('和音を解析中…', 0.2);
-  const cg = chromagram(x, sr, tuning, p => prog('和音を解析中…', 0.2 + 0.6 * p));
+  prog('和音を解析中…', 0.82);
 
-  // beat-synchronous chroma
+  // Beat chroma averages the loud harmonic frames, then L2-normalizes.
+  // Quiet frames (a short vocal scoop, a decaying tail) are left out above.
   const nSeg = bounds.length - 1;
   const segC = [], segB = [], segE = [];
+  const idx = [];
   let fi = 0;
   for (let s = 0; s < nSeg; s++) {
     const a = bounds[s], b = bounds[s + 1];
-    const c = new Float64Array(12), bb = new Float64Array(12);
-    let e = 0, cnt = 0;
-    while (fi < cg.T.length && cg.T[fi] < a) fi++;
-    let j = fi;
-    for (; j < cg.T.length && cg.T[j] < b; j++) {
-      for (let i = 0; i < 12; i++) { c[i] += cg.C[j][i]; bb[i] += cg.B[j][i]; }
-      e += cg.E[j]; cnt++;
-    }
-    if (cnt === 0) {
-      // nearest frame
+    while (fi < cg.frames && cg.T[fi] < a) fi++;
+    let j = fi, peak = 0;
+    for (; j < cg.frames && cg.T[j] < b; j++) if (cg.CE[j] > peak) peak = cg.CE[j];
+    idx.length = 0;
+    for (let k = fi; k < j; k++) if (cg.CE[k] > 0 && cg.CE[k] >= peak * 0.22) idx.push(k);
+    if (!idx.length) {
       const mid = (a + b) / 2;
-      let k = Math.min(cg.T.length - 1, Math.max(0, Math.round((mid * sr - cg.N / 2) / cg.hop)));
-      for (let i = 0; i < 12; i++) { c[i] = cg.C[k][i]; bb[i] = cg.B[k][i]; }
-      e = cg.E[k]; cnt = 1;
+      let best = 0, bd = Infinity;
+      const lo = Math.max(0, fi - 2), hi = Math.min(cg.frames - 1, Math.max(fi, j));
+      for (let k = lo; k <= hi; k++) {
+        const d = Math.abs(cg.T[k] - mid);
+        if (d < bd) { bd = d; best = k; }
+      }
+      idx.push(best);
     }
-    segC.push(c); segB.push(bb); segE.push(e / cnt);
+    const c = meanRows(cg.C, 12, idx, cg.CE);
+    const bIdx = [];
+    for (let k = 0; k < idx.length; k++) {
+      let s = 0;
+      const o = idx[k] * 12;
+      for (let i = 0; i < 12; i++) s += cg.B[o + i];
+      if (s > 0) bIdx.push(idx[k]);
+    }
+    const bb = bIdx.length ? meanRows(cg.B, 12, bIdx, cg.CE) : new Float64Array(12);
+    l2norm(c); l2norm(bb);
+    let e = 0;
+    for (let k = 0; k < idx.length; k++) e += cg.CE[idx[k]];
+    segC.push(c); segB.push(bb); segE.push(e / idx.length);
+    fi = j;
   }
   const total = new Float64Array(12);
   segC.forEach(c => { for (let i = 0; i < 12; i++) total[i] += c[i]; });
@@ -506,7 +813,26 @@ export function analyze(x, sr, opts = {}) {
       let dot = 0; for (let i = 0; i < 12; i++) dot += c[i] * tp.t[i];
       let sc = n > 0 ? dot / n : 0;
       if (bmax > 0) sc += 0.12 * (bb[tp.root] / bmax) - 0.04;
-      sc += tp.prior;
+      // On a dense, noisy chroma, rare extensions have to be obvious. A clean
+      // guitar frame is peaky (noise ≈ 0) and keeps the template's own prior.
+      // A real triad-plus-color is peaky. Only a near-uniform chroma (vocal
+      // plus cymbals plus distortion) counts as noise for the rare-chord gate.
+      // Clean altered chords already sit near 0.85–0.90 because of ordinary
+      // harmonics. Only a near-flat 12-bin chroma (a real mess of vocals,
+      // cymbals and distortion) should pay the extra rare-chord penalty.
+      const noise = Math.min(1, Math.max(0, (chromaFlatness(c) - 0.93) / 0.05));
+      let prior = tp.prior;
+      if (RARE_ID.has(QUALITIES[tp.q].id)) {
+        prior *= 1 + 1.5 * noise;
+        if (noise > 0.45) {
+          const ivs = QUALITIES[tp.q].iv;
+          const pc = (tp.root + ivs[ivs.length - 1]) % 12;
+          let mx = 1e-9;
+          for (let i = 0; i < 12; i++) if (c[i] > mx) mx = c[i];
+          if (c[pc] / mx < 0.4) prior -= 0.07;
+        }
+      }
+      sc += prior;
       if (diatonic(tp, key)) sc += 0.03;
       row[k] = silent ? 0 : sc;
     }
@@ -514,7 +840,10 @@ export function analyze(x, sr, opts = {}) {
     S.push(row);
   }
   // Viterbi
-  const beta = opts.beta || 30, sw = opts.switchCost || 2;
+  // A higher switch cost keeps a chord steady through a noisy beat. One clear
+  // beat (score gap ~0.2) still pays the cost, so real changes including
+  // secondary dominants are not stuck on the previous chord.
+  const beta = opts.beta || 30, sw = opts.switchCost || 4;
   let prev = new Float64Array(K + 1), cur = new Float64Array(K + 1);
   const bp = [];
   for (let k = 0; k <= K; k++) prev[k] = beta * S[0][k];
