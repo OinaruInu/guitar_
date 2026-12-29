@@ -1,0 +1,9 @@
+{
+  "name": "guitar-eval",
+  "private": true,
+  "type": "module",
+  "description": "Node-only deps for GuitarSet evaluation. The PWA itself has no build step.",
+  "dependencies": {
+    "@tensorflow/tfjs": "3.21.0"
+  }
+}

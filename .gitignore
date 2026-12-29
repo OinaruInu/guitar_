@@ -1,0 +1,10 @@
+# Dataset audio and annotations stay out of the repo (download in VM/CI only).
+eval/data/
+eval/cache/
+eval/out/
+eval/node_modules/
+node_modules/
+*.wav
+*.zip
+.DS_Store
+

@@ -3,7 +3,9 @@ import { diagramSVG, capoRanking, voicings } from './chords.js';
 import {
   transcribeTab, fitToInstrument, positionsFor, concertMidi, soundingFret,
   exportTabAscii, measureSpans, trimTabBars, barsPerRow, TAB_LABELS,
+  slotNotes, packSlot, soundingFretOnString,
 } from './tab.js';
+// Basic Pitch loads only when TAB transcription actually runs.
 
 const $ = (id) => document.getElementById(id);
 const TARGET_SR = 22050;
@@ -106,7 +108,7 @@ function runWorker(payload, fallback, onProg) {
     try { w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); }
     catch (e) { w = null; }
     const mainThread = () => setTimeout(() => {
-      try { resolve(fallback()); } catch (err) { reject(err); }
+      Promise.resolve().then(fallback).then(resolve, reject);
     }, 30);
     if (!w) return mainThread();
     let started = false;
@@ -816,7 +818,7 @@ function exportText() {
   }
   const lyr = $('lyrics').value.trim();
   if (lyr) { lines.push(''); lines.push('--- 歌詞メモ ---'); lines.push(lyr); }
-  if (song.tab && song.tab.slots && song.tab.slots.some(Boolean)) {
+  if (song.tab && song.tab.slots && song.tab.slots.some(s => slotNotes(s).length)) {
     lines.push('');
     lines.push(exportTabText().replace(/\s+$/, ''));
   }
@@ -895,7 +897,7 @@ function noteTabProgress(text, p) {
 }
 async function startTabTranscription() {
   if (!song || tabRunning) return;
-  const hasNotes = song.tab && song.tab.slots && song.tab.slots.some(Boolean);
+  const hasNotes = song.tab && song.tab.slots && song.tab.slots.some(s => slotNotes(s).length);
   if (hasNotes && !confirm('採譜し直すと、タブ譜の手直しは消えます。続けますか？')) return;
   let x;
   try { x = await ensureMono(); }
@@ -912,16 +914,20 @@ async function startTabTranscription() {
     const opts = { bounds: song.bounds, bpm: song.bpm, transpose: song.transpose || 0, capo: song.capo || 0 };
     const result = await runWorker(
       { cmd: 'tab', x, sr: TARGET_SR, ...opts },
-      () => transcribeTab(x, TARGET_SR, { ...opts, onProgress: noteTabProgress }),
+      async () => {
+        const { transcribeTabAuto } = await import('./basicPitchTab.js');
+        return transcribeTabAuto(x, TARGET_SR, { ...opts, onProgress: noteTabProgress });
+      },
       noteTabProgress
     );
-    song.tab = { division: result.division || 2, slots: result.slots || [] };
+    song.tab = { division: result.division || 2, slots: result.slots || [], engine: result.engine || 'yin' };
     ensureTabGrid();
-    const n = song.tab.slots.filter(Boolean).length;
+    const n = song.tab.slots.reduce((s, slot) => s + slotNotes(slot).length, 0);
     const grid = song.tab.division === 4 ? '16分' : '8分';
+    const how = result.engine === 'basic-pitch' ? 'モデル採譜' : '従来の単音採譜';
     $('tabStatus').textContent = n
-      ? `${n}音を採譜しました（${grid}グリッド）。マスをタップして直せます。`
-      : 'メロディが検出されませんでした。単音のリフやメロディ向けです。空いているマスから音符を追加できます。';
+      ? `${n}音を採譜しました（${grid}グリッド・${how}）。マスをタップして直せます。`
+      : '音符が検出されませんでした。空いているマスから音符を追加できます。';
     renderTab();
     if (song.saved) saveQuiet();
     toast(n ? 'タブ譜を作成しました' : 'メロディが検出されませんでした');
@@ -955,7 +961,7 @@ function renderTab() {
   const div = song.tab.division || 2;
   const nBeats = Math.max(0, song.bounds.length - 1);
   const bars = trimTabBars(song, measureSpans(nBeats, song.downbeatIndex || 0, song.meter || 4));
-  const nNotes = song.tab.slots.filter(Boolean).length;
+  const nNotes = song.tab.slots.reduce((s, slot) => s + slotNotes(slot).length, 0);
   if (!tabRunning) {
     const grid = div === 4 ? '16分' : '8分';
     const base = `${grid}グリッド・${nNotes}音。数字をタップしてフレットや弦を変えられます。`;
@@ -1017,14 +1023,18 @@ function renderTab() {
           cell.className = 'tabcell';
           cell.dataset.i = String(index);
           if (index % div === 0) cell.classList.add('beat');
-          const fret = slot && slot.string === string ? soundingFret(slot, opts) : null;
+          const fret = slot ? soundingFretOnString(slot, string, opts) : null;
           const onString = fret != null && fret >= 0 && fret <= 24;
           let orphan = false;
-          if (slot && slot.midi != null && !onString) {
-            const any = slot.string && soundingFret(slot, opts);
-            orphan = string === 3 && !(any != null && any >= 0 && any <= 24);
+          const notesHere = slotNotes(slot);
+          if (notesHere.length && !onString) {
+            const anyPlayable = notesHere.some(n => {
+              const f = n.string ? soundingFret(n, opts) : null;
+              return f != null && f >= 0 && f <= 24;
+            });
+            orphan = string === 3 && !anyPlayable;
           }
-          const occupied = slot && slot.midi != null;
+          const occupied = notesHere.length > 0;
           if (onString) {
             cell.classList.add('has');
             const sp = document.createElement('span');
@@ -1098,23 +1108,26 @@ function openTabEditor(index, tappedString) {
   if (!song || !song.tab) return;
   const opts = editorOpts();
   const slot = song.tab.slots[index];
+  const notes = slotNotes(slot);
   let string = tappedString || 1;
   let fret = 0;
-  let isNew = !slot;
-  if (slot && slot.midi != null) {
-    const current = slot.string ? soundingFret(slot, opts) : null;
-    if (slot.string && current != null && current >= 0 && current <= 24) {
-      string = slot.string;
+  const onTapped = notes.find(n => n.string === string);
+  let isNew = !onTapped;
+  if (onTapped) {
+    const current = onTapped.string ? soundingFret(onTapped, opts) : null;
+    if (onTapped.string && current != null && current >= 0 && current <= 24) {
+      string = onTapped.string;
       fret = current;
     } else {
-      const alts = positionsFor(slot.midi, { ...opts, maxFret: 24 });
+      const alts = positionsFor(onTapped.midi, { ...opts, maxFret: 24 });
       if (alts.length) { string = alts[0].string; fret = alts[0].fret; }
     }
     isNew = false;
-  } else {
+  } else if (!notes.length) {
     for (let i = index - 1; i >= 0; i--) {
-      const prev = song.tab.slots[i];
-      if (!prev) continue;
+      const prevNotes = slotNotes(song.tab.slots[i]);
+      if (!prevNotes.length) continue;
+      const prev = prevNotes[0];
       const alts = positionsFor(prev.midi, { ...opts, maxFret: 24 });
       const same = alts.find(p => p.string === string);
       if (same) fret = same.fret;
@@ -1190,7 +1203,9 @@ function commitTabEdit() {
   if (!tabEdit || !song.tab) return;
   const fret = tabEdit.fret;
   const midi = concertMidi(tabEdit.string, fret, editorOpts());
-  song.tab.slots[tabEdit.index] = { midi, string: tabEdit.string, lock: true };
+  const prev = slotNotes(song.tab.slots[tabEdit.index]).filter(n => n.string !== tabEdit.string);
+  prev.push({ midi, string: tabEdit.string, lock: true });
+  song.tab.slots[tabEdit.index] = packSlot(prev);
   const keep = tabEdit.index;
   renderTab();
   lastTab = -1;
@@ -1228,7 +1243,8 @@ $('tabApply').onclick = () => {
 $('tabCancel').onclick = () => { $('tabModal').hidden = true; };
 $('tabDelete').onclick = () => {
   if (!tabEdit || !song.tab) return;
-  song.tab.slots[tabEdit.index] = null;
+  const remain = slotNotes(song.tab.slots[tabEdit.index]).filter(n => n.string !== tabEdit.string);
+  song.tab.slots[tabEdit.index] = packSlot(remain);
   $('tabModal').hidden = true;
   renderTab();
   if (song.saved) saveQuiet();
