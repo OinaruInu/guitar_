@@ -418,10 +418,46 @@ function quantize(notes, bounds, division) {
   return slots;
 }
 
+// Position / shape costs. Tuned on GuitarSet train players (see eval/REPORT.md).
+export const TAB_COST = {
+  open: 0,
+  fretLin: 0.055,
+  fretBase: 0.42,
+  highFret: 0.32,
+  handMove: 0.62,
+  stringMove: 0.26,
+  span: 0.12,
+  stretch: 0.40,
+  openBonus: 0.08,
+};
+TAB_COST.handMove = 0.85;
+
 function posCost(fret) {
-  if (fret <= 0) return 0;
-  if (fret <= 12) return 0.42 + 0.055 * fret;
-  return 0.42 + 0.055 * 12 + 0.32 * (fret - 12);
+  if (fret <= 0) return TAB_COST.open;
+  if (fret <= 12) return TAB_COST.fretBase + TAB_COST.fretLin * fret;
+  return TAB_COST.fretBase + TAB_COST.fretLin * 12 + TAB_COST.highFret * (fret - 12);
+}
+
+export function slotNotes(slot) {
+  if (!slot) return [];
+  if (Array.isArray(slot.notes)) return slot.notes.filter(n => n && n.midi != null);
+  if (slot.midi != null) return [slot];
+  return [];
+}
+
+export function packSlot(notes) {
+  const list = (notes || []).filter(n => n && n.midi != null);
+  if (!list.length) return null;
+  if (list.length === 1) {
+    const n = list[0];
+    return { midi: n.midi, string: n.string || null, lock: !!n.lock };
+  }
+  return { notes: list.map(n => ({ midi: n.midi, string: n.string || null, lock: !!n.lock })) };
+}
+
+function noteOnString(slot, string) {
+  for (const n of slotNotes(slot)) if (n.string === string) return n;
+  return null;
 }
 
 export function positionsFor(midi, opts = {}) {
@@ -528,21 +564,30 @@ export function assignPositions(slots, opts = {}) {
 export function fitToInstrument(slots, opts = {}) {
   if (!slots) return slots;
   const maxKeep = opts.maxFret ?? 24;
-  const prepared = slots.map(s => {
-    if (!s || s.midi == null) return null;
-    const copy = { midi: s.midi, string: s.string || null, lock: false };
-    if (s.string) {
-      const fret = s.midi + (opts.transpose || 0) - openMidi(s.string) - (opts.capo || 0);
-      const fr = Math.round(fret);
-      if (Math.abs(fret - fr) < 1e-3 && fr >= 0 && fr <= maxKeep) copy.lock = true;
+  const capo = opts.capo || 0, transpose = opts.transpose || 0;
+  return slots.map(slot => {
+    const notes = slotNotes(slot);
+    if (!notes.length) return null;
+    const fitted = notes.map(n => {
+      const copy = { midi: n.midi, string: n.string || null, lock: false };
+      if (n.string) {
+        const fret = n.midi + transpose - openMidi(n.string) - capo;
+        const fr = Math.round(fret);
+        if (Math.abs(fret - fr) < 1e-3 && fr >= 0 && fr <= maxKeep) copy.lock = true;
+      }
+      return copy;
+    });
+    if (fitted.length === 1) {
+      const assigned = assignPositions(fitted, { transpose, capo, maxFret: 18 });
+      const s = assigned[0];
+      if (!s) return null;
+      return { midi: s.midi, string: s.string, lock: !!(notes[0].lock && s.string === notes[0].string) };
     }
-    return copy;
-  });
-  const assigned = assignPositions(prepared, { transpose: opts.transpose || 0, capo: opts.capo || 0, maxFret: 18 });
-  return assigned.map((s, i) => {
-    if (!s) return null;
-    const prev = slots[i];
-    return { midi: s.midi, string: s.string, lock: !!(prev && prev.lock && s.string === prev.string) };
+    const locked = fitted.every(n => n.lock);
+    if (locked) return packSlot(fitted);
+    const raw = fitted.map(n => ({ midi: n.midi, energy: 1 }));
+    const shaped = assignPolyphonicShapes([raw], { transpose, capo, maxFret: 18 })[0];
+    return shaped;
   });
 }
 
@@ -551,10 +596,18 @@ export function concertMidi(string, fret, opts = {}) {
 }
 
 export function soundingFret(slot, opts = {}) {
-  if (!slot || !slot.string || slot.midi == null) return null;
-  const fret = slot.midi + (opts.transpose || 0) - openMidi(slot.string) - (opts.capo || 0);
+  if (!slot) return null;
+  const note = slot.midi != null ? slot : (slotNotes(slot)[0] || null);
+  if (!note || !note.string || note.midi == null) return null;
+  const fret = note.midi + (opts.transpose || 0) - openMidi(note.string) - (opts.capo || 0);
   if (!Number.isFinite(fret)) return null;
   return Math.round(fret);
+}
+
+export function soundingFretOnString(slot, string, opts = {}) {
+  const note = noteOnString(slot, string);
+  if (!note) return null;
+  return soundingFret(note, opts);
 }
 
 export function barsPerRow(division, width) {
@@ -589,7 +642,181 @@ export function transcribeTab(x, sr, opts = {}) {
   onProgress('指板に配置しています…', 0.95);
   slots = assignPositions(slots, { transpose, capo, maxFret: 18 }).map(s => (s ? { midi: s.midi, string: s.string, lock: false } : null));
   onProgress('完了', 1);
-  const result = { division, slots };
+  const result = { division, slots, engine: 'yin' };
+  if (opts.debug) result.notes = notes;
+  return result;
+}
+
+function quantizePoly(notes, bounds, division) {
+  const nBeats = Math.max(0, bounds.length - 1);
+  const slots = Array.from({ length: nBeats * division }, () => []);
+  for (const note of notes) {
+    let bi = beatIndex(note.t0, bounds);
+    const dur = Math.max(1e-6, bounds[bi + 1] - bounds[bi]);
+    let frac = (note.t0 - bounds[bi]) / dur;
+    if (note.t0 < bounds[0]) { bi = 0; frac = 0; }
+    let sub = Math.round(frac * division);
+    if (sub >= division) { sub = 0; bi += 1; }
+    if (sub < 0) sub = 0;
+    if (bi < 0 || bi >= nBeats) continue;
+    const idx = bi * division + sub;
+    const bucket = slots[idx];
+    const same = bucket.find(n => n.midi === note.midi);
+    if (same) {
+      if ((note.energy || 0) > (same.energy || 0)) {
+        same.energy = note.energy;
+        same.t1 = note.t1;
+      }
+    } else bucket.push({ midi: note.midi, energy: note.energy || 0.5, t1: note.t1 });
+  }
+  // Keep the loudest 6 notes (one per string) in each slot.
+  return slots.map(bucket => {
+    bucket.sort((a, b) => (b.energy || 0) - (a.energy || 0));
+    return bucket.slice(0, 6).sort((a, b) => a.midi - b.midi);
+  });
+}
+
+function shapeCost(assign) {
+  let cost = 0, minF = 99, maxF = 0, nFretted = 0;
+  const used = new Set();
+  for (const p of assign) {
+    if (used.has(p.string)) return Infinity;
+    used.add(p.string);
+    cost += posCost(p.fret);
+    if (p.fret > 0) {
+      nFretted++;
+      if (p.fret < minF) minF = p.fret;
+      if (p.fret > maxF) maxF = p.fret;
+    } else cost -= TAB_COST.openBonus;
+  }
+  if (nFretted >= 2) {
+    const span = maxF - minF;
+    cost += TAB_COST.span * span;
+    if (span > 4) cost += TAB_COST.stretch * (span - 4);
+  }
+  return cost;
+}
+
+function enumerateShapes(notes, opts) {
+  const maxFret = opts.maxFret ?? 18;
+  const cands = notes.map(n => positionsFor(n.midi, { ...opts, maxFret }));
+  if (cands.some(c => !c.length)) {
+    // Retry with the full neck before giving up on a note.
+    for (let i = 0; i < cands.length; i++) {
+      if (!cands[i].length) cands[i] = positionsFor(notes[i].midi, { ...opts, maxFret: 24 });
+    }
+  }
+  const shapes = [];
+  const cur = [];
+  const used = new Uint8Array(7);
+  const walk = (i) => {
+    if (shapes.length > 80) return;
+    if (i === notes.length) {
+      shapes.push(cur.map((p, k) => ({ midi: notes[k].midi, string: p.string, fret: p.fret })));
+      return;
+    }
+    const list = cands[i];
+    if (!list.length) return;
+    for (const p of list) {
+      if (used[p.string]) continue;
+      used[p.string] = 1;
+      cur.push(p);
+      walk(i + 1);
+      cur.pop();
+      used[p.string] = 0;
+    }
+  };
+  walk(0);
+  if (!shapes.length) {
+    // Independent fallback: place each note on its cheapest free string.
+    const taken = new Set();
+    const fallback = [];
+    for (let i = 0; i < notes.length; i++) {
+      const pick = (cands[i] || []).find(p => !taken.has(p.string));
+      if (!pick) continue;
+      taken.add(pick.string);
+      fallback.push({ midi: notes[i].midi, string: pick.string, fret: pick.fret });
+    }
+    if (fallback.length) shapes.push(fallback);
+  }
+  shapes.sort((a, b) => shapeCost(a) - shapeCost(b));
+  return shapes.slice(0, 24);
+}
+
+function handOf(shape) {
+  let s = 0, n = 0;
+  for (const p of shape) if (p.fret > 0) { s += p.fret; n++; }
+  return n ? s / n : 0;
+}
+
+export function assignPolyphonicShapes(polySlots, opts = {}) {
+  const n = polySlots.length;
+  const shapesAt = polySlots.map(notes => notes.length ? enumerateShapes(notes, opts) : []);
+  const dp = shapesAt.map(sh => new Float64Array(Math.max(1, sh.length)));
+  const back = shapesAt.map(sh => new Int16Array(Math.max(1, sh.length)));
+  let prevIdx = -1;
+  for (let i = 0; i < n; i++) {
+    const sh = shapesAt[i];
+    if (!sh.length) continue;
+    for (let k = 0; k < sh.length; k++) {
+      const local = shapeCost(sh[k]);
+      if (prevIdx < 0) {
+        dp[i][k] = local;
+        continue;
+      }
+      const prev = shapesAt[prevIdx];
+      let best = Infinity, bi = 0;
+      const h1 = handOf(sh[k]);
+      for (let p = 0; p < prev.length; p++) {
+        const h0 = handOf(prev[p]);
+        const move = Math.abs(h1 - h0) * TAB_COST.handMove;
+        const v = dp[prevIdx][p] + move;
+        if (v < best) { best = v; bi = p; }
+      }
+      dp[i][k] = best + local;
+      back[i][k] = bi;
+    }
+    prevIdx = i;
+  }
+  const chosen = new Array(n).fill(null);
+  let last = -1;
+  for (let i = n - 1; i >= 0; i--) if (shapesAt[i].length) { last = i; break; }
+  if (last < 0) return polySlots.map(() => null);
+  let k = 0;
+  for (let j = 1; j < shapesAt[last].length; j++) if (dp[last][j] < dp[last][k]) k = j;
+  for (let i = last; i >= 0; i--) {
+    if (!shapesAt[i].length) continue;
+    chosen[i] = shapesAt[i][k];
+    // walk back to previous occupied slot
+    let p = i - 1;
+    while (p >= 0 && !shapesAt[p].length) p--;
+    if (p >= 0) k = back[i][k];
+  }
+  return chosen.map((shape, i) => {
+    if (!shape) return null;
+    return packSlot(shape.map(p => ({ midi: p.midi, string: p.string, lock: false })));
+  });
+}
+
+export function transcribeTabFromNotes(notes, opts = {}) {
+  const onProgress = opts.onProgress || (() => {});
+  const transpose = opts.transpose || 0;
+  const capo = opts.capo || 0;
+  let bounds = opts.bounds;
+  if (!bounds || bounds.length < 2) {
+    const dur = notes.length ? Math.max(...notes.map(n => n.t1 || n.t0)) + 0.3 : 1;
+    bounds = [];
+    const beat = 60 / (opts.bpm || 120);
+    for (let t = 0; t < dur - 0.02; t += beat) bounds.push(t);
+    if (bounds.length < 2) bounds.push(dur);
+    else if (bounds[bounds.length - 1] < dur) bounds.push(dur);
+  }
+  onProgress('リズムを揃えています…', 0.88);
+  const division = chooseDivision(notes, bounds);
+  const raw = quantizePoly(notes, bounds, division);
+  onProgress('指板に配置しています…', 0.94);
+  const slots = assignPolyphonicShapes(raw, { transpose, capo, maxFret: 18 });
+  const result = { division, slots, engine: opts.engine || 'notes' };
   if (opts.debug) result.notes = notes;
   return result;
 }
@@ -612,12 +839,12 @@ export function trimTabBars(song, bars) {
   const empty = ([a, b]) => {
     for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
       if (labels[i] && labels[i] !== 'N') return false;
-      for (let s = 0; s < div; s++) if (slots[i * div + s]) return false;
+      for (let s = 0; s < div; s++) if (slotNotes(slots[i * div + s]).length) return false;
     }
     // beats that exist only as tab slots past the label array
     const nBeats = song.bounds ? song.bounds.length - 1 : n;
     for (let i = Math.max(0, a); i < Math.min(nBeats, b); i++) {
-      for (let s = 0; s < div; s++) if (slots[i * div + s]) return false;
+      for (let s = 0; s < div; s++) if (slotNotes(slots[i * div + s]).length) return false;
     }
     return true;
   };
@@ -683,9 +910,9 @@ export function exportTabAscii(song, opt = {}) {
       for (let string = 1; string <= 6; string++) {
         let body = '';
         for (const slot of cols) {
-          const fret = slot && slot.string === string ? soundingFret(slot, opts) : null;
+          const fret = slot ? soundingFretOnString(slot, string, opts) : null;
           const shown = fret != null && fret >= 0 && fret <= 24 ? fret : null;
-          body += cellText(slot && slot.string === string ? shown : null);
+          body += cellText(shown);
         }
         staff[string - 1] += body + '|';
       }

@@ -10,12 +10,44 @@ Static PWA, no build step and no backend. Everything runs in the browser.
   penalized only when the chroma is nearly flat) → Viterbi smoothing → slash bass, with a tighter bar
   for a perfect 5th so a mix does not turn G7 into G7/D → key estimate → downbeat phase.
 - `js/chords.js`: fingerings, alternate voicings, SVG diagrams, capo ranking
+- `js/tab.js`: TAB transcription helpers, beat-grid quantization, and string/fret assignment
+  (monophonic Viterbi, or polyphonic chord-shape DP)
+- `js/basicPitchTab.js`: Spotify Basic Pitch (Apache 2.0) for polyphonic TAB. TensorFlow.js and the
+  model live under `vendor/` and load only when the TAB view runs. If the model fails, the YIN
+  tracker in `js/tab.js` is used.
 - `js/app.js`: UI (file upload, mic recording, sheet, voicing picker, playback highlight, edit, transpose/capo, save/load, export)
+- `js/worker.js`: runs analysis and TAB off the main thread
 - `test/voicings.mjs`: checks every generated grip. Run: `node test/voicings.mjs`
-- `js/worker.js`: runs the analysis off the main thread
-- `serve.py`: local static server on 127.0.0.1:8765
 - `test/eval.mjs`: synthesizes guitar-like chord progressions in Node and scores the engine.
   Run: `node test/eval.mjs`
+- `test/tab.mjs`: synthetic TAB checks. Run: `node test/tab.mjs`
+- `eval/`: GuitarSet evaluation harness. Dataset audio is downloaded locally and is not committed.
 
-Hosting: any static HTTPS host works (GitHub Pages, Netlify, Cloudflare Pages), or a tunnel to serve.py.
+## Real-data evaluation
+
+GuitarSet (Xi, Bittner, Pauwels, Ye, Bello, ISMIR 2018) is CC BY 4.0:
+[Zenodo 3371780](https://doi.org/10.5281/zenodo.3371780).
+The harness downloads `annotation.zip` and `audio_mono-mic.zip` only.
+
+```bash
+npm install
+node eval/download.mjs
+node eval/run.mjs --data eval/data/guitarset --out eval/out --mode all --tab yin
+node eval/run.mjs --data eval/data/guitarset --out eval/out --mode tab --tab basicpitch
+node eval/tune.mjs --data eval/data/guitarset --out eval/out
+```
+
+Numbers and error causes are in `eval/REPORT.md`.
+`@tensorflow/tfjs-node` is optional; it only speeds up Node eval. The browser uses `vendor/tfjs/tf.fesm.min.js`.
+
+Isophonics and Billboard provide chord labels without redistributable audio, so they are not used here.
+IDMT-SMT-Guitar and IDMT-SMT-Chords are CC BY-NC-ND 4.0 and were not used.
+
+## Credits
+
+- GuitarSet, CC BY 4.0
+- Spotify Basic Pitch, Apache License 2.0 (`vendor/basic-pitch`)
+- TensorFlow.js, Apache License 2.0 (`vendor/tfjs`)
+
+Hosting: any static HTTPS host works (GitHub Pages, Netlify, Cloudflare Pages).
 iPhone mic access needs HTTPS.
