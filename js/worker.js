@@ -1,6 +1,9 @@
 import { analyze } from './engine.js';
 import { transcribeTab } from './tab.js';
 
+// TensorFlow.js WebGL calls window.setTimeout. A module worker has no window.
+if (typeof window === 'undefined') self.window = self;
+
 self.onmessage = async (e) => {
   const data = e.data || {};
   const prog = (text, p) => self.postMessage({ type: 'progress', text, p });

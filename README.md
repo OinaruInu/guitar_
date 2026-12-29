@@ -38,6 +38,7 @@ node eval/tune.mjs --data eval/data/guitarset --out eval/out
 ```
 
 Numbers and error causes are in `eval/REPORT.md`.
+Leave-one-player-out chord search is in `eval/tune.mjs`. The CV winner is not the shipped default, because it fails the synthetic extension tests.
 `@tensorflow/tfjs-node` is optional; it only speeds up Node eval. The browser uses `vendor/tfjs/tf.fesm.min.js`.
 
 Isophonics and Billboard provide chord labels without redistributable audio, so they are not used here.

@@ -1,0 +1,31 @@
+{
+  "beta": 30,
+  "switchCost": 4,
+  "diatonicBias": 0.05,
+  "bassBoost": 0.12,
+  "bassOffset": 0.04,
+  "nScore": 0.45,
+  "priorScale": 1,
+  "triadBonus": 0.05,
+  "seventhBonus": -0.015,
+  "colorPenalty": 0.07,
+  "extPenalty": 0.1,
+  "extMin": 0.42,
+  "beatShift": 0,
+  "noisyFlat": 0.32,
+  "chromaHi": 2300,
+  "chromaFade": 1200,
+  "slashToneRatio": 1.22,
+  "slashPassRatio": 1.45,
+  "slashToneShare": 0.3,
+  "slashPassShare": 0.38,
+  "slashRootKeep": 0.9,
+  "harmWeights": [
+    1,
+    0.6,
+    0.45,
+    0.3,
+    0.2,
+    0.15
+  ]
+}

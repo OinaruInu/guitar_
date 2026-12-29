@@ -61,10 +61,10 @@ async function pickBackend(tf) {
       return false;
     }
   };
-  // Browser: WebGL when the worker can get a context, otherwise CPU.
-  // The WASM backend needs a bundler (@tensorflow/tfjs-core + .wasm assets);
-  // this app has no build step, so CPU is the guaranteed iPhone fallback.
-  if (!isNode()) {
+  // Browser main thread may use WebGL. A worker often cannot, and iPhone
+  // Safari is more reliable on CPU. WASM needs a bundler, so it is not used.
+  const inWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope;
+  if (!isNode() && !inWorker) {
     if (await tryBackend('webgl')) return 'webgl';
   }
   if (await tryBackend('cpu')) return 'cpu';
