@@ -40,6 +40,9 @@ export const DEFAULT_ENGINE_PARAMS = {
   triadBonus: 0,
   seventhBonus: 0,
   colorPenalty: 0,
+  extPenalty: 0.10,
+  extMin: 0.42,
+  beatShift: 0,
   noisyFlat: 0.32,
   chromaHi: 2300,
   chromaFade: 1200,
@@ -142,43 +145,71 @@ function estimatePeriod(env, fps) {
     ac[l] = s / (n - l);
   }
   let best = -Infinity, bestL = minLag;
+  let bestFast = -Infinity, bestFastL = -1;
   for (let l = minLag; l <= maxLag; l++) {
     const bpm = 60 * fps / l;
-    // Prefer a quarter-note tempo in 70–160. Outside that, only a strong
-    // autocorrelation survives, and the octave fold below pulls it back in.
+    // Prefer a quarter-note tempo in 70–160. 160–200 is considered only after
+    // the main search, and only when that faster pulse clearly beats half tempo.
     let w;
     if (bpm >= 70 && bpm <= 160) w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 108) / 0.8, 2));
     else if (bpm < 70) w = 0.42 * Math.exp(-0.5 * Math.pow(Math.log2(Math.max(bpm, 1) / 70) / 0.38, 2));
     else w = 0.42 * Math.exp(-0.5 * Math.pow(Math.log2(bpm / 160) / 0.38, 2));
     const v = (ac[l] + 0.5 * (ac[2 * l] || 0)) * w;
+    if (bpm > 160 && bpm <= 200) {
+      if (v > bestFast) { bestFast = v; bestFastL = l; }
+      continue;
+    }
     if (v > best) { best = v; bestL = l; }
   }
+  if (bestFastL > 0 && bestFast > best * 1.12) { best = bestFast; bestL = bestFastL; }
   // parabolic refine
   let p = bestL;
   if (bestL > minLag && bestL < maxLag) {
     const a = ac[bestL - 1], b = ac[bestL], c = ac[bestL + 1];
     const d = a - 2 * b + c;
-    if (d < 0) p = bestL + 0.5 * (a - c) / d;
+    if (d < 0) {
+      const delta = 0.5 * (a - c) / d;
+      if (delta > -1 && delta < 1) p = bestL + delta;
+    }
   }
   return foldTempoOctave(p, ac, fps, minLag, maxLag);
 }
 
-// If the best lag lands outside 70–160 BPM, take the half or double period
-// when that octave is inside the band and still correlates.
+// If the best lag is slower than 70 BPM, take the double-time pulse when it
+// still correlates. Do not fold 160–200 BPM down to half: those tempi are real.
 function foldTempoOctave(lag, ac, fps, minLag, maxLag) {
   let l = lag;
   const bpm = 60 * fps / l;
   const base = ac[Math.max(0, Math.min(ac.length - 1, Math.round(l)))] || 0;
-  if (bpm > 160) {
-    const l2 = l * 2;
-    const i2 = Math.round(l2);
-    if (i2 >= minLag && i2 <= maxLag && (ac[i2] || 0) > 0.4 * (base || 1e-9)) l = l2;
-  } else if (bpm < 70 && bpm > 0) {
+  if (bpm < 70 && bpm > 0) {
     const l2 = l / 2;
     const i2 = Math.round(l2);
-    if (i2 >= minLag && i2 <= maxLag && (ac[i2] || 0) > 0.46 * (base || 1e-9)) l = l2;
+    const bpm2 = 60 * fps / l2;
+    if (i2 >= minLag && i2 <= maxLag && bpm2 <= 200 && (ac[i2] || 0) > 0.46 * (base || 1e-9)) l = l2;
   }
   return l;
+}
+
+// After tracking, slide the beat grid by a fraction of a hop so reported times
+// sit on the onset rather than the STFT window center.
+function alignBeatsToOnsets(beatTimes, env, fps, period, frame0) {
+  if (!beatTimes.length || !env.length) return beatTimes;
+  const periodSec = period / fps;
+  let bestShift = 0, best = -Infinity;
+  const maxShift = Math.min(0.18, periodSec * 0.35);
+  for (let shift = -maxShift; shift <= maxShift + 1e-9; shift += 0.005) {
+    let s = 0;
+    for (const t of beatTimes) {
+      // env[f] belongs to the STFT window center, which is also how beat times
+      // are reported. frame0 is that center time of frame 0.
+      const f = Math.round((t + shift - frame0) * fps);
+      if (f >= 1 && f < env.length - 1) s += env[f] + 0.5 * env[f - 1] + 0.5 * env[f + 1];
+    }
+    // Prefer no shift unless another phase is clearly stronger.
+    if (shift === 0) s *= 1.04;
+    if (s > best) { best = s; bestShift = shift; }
+  }
+  return beatTimes.map(t => Math.max(0, t + bestShift));
 }
 
 // Nudge each beat onto the nearest onset so a window does not sit across a hit.
@@ -753,6 +784,7 @@ function chromaFlatness(v) {
 }
 // Qualities that a vocal passing tone or a leftover overtone can fake.
 const RARE_ID = new Set(['6', 'm6', 'add9', '7sus4', 'dim', 'aug', 'm7-5', 'dim7']);
+const EXTRA_IV = { '7': 10, M7: 11, m7: 10, '6': 9, m6: 9, add9: 2, '7sus4': 10, 'm7-5': 10, dim7: 9 };
 const QINDEX = {};
 QUALITIES.forEach((q, i) => { QINDEX[q.id] = i; });
 // Am/G and G/F# are the triad with the 7th in the bass. When that is what the
@@ -776,22 +808,28 @@ export function extractChordFeatures(x, sr, opts = {}) {
   prog('テンポを解析中…', 0.05);
   const cg = frontEnd(x, sr, (p) => prog(p < 0.2 ? 'テンポを解析中…' : '和音を解析中…', Math.min(0.8, 0.05 + p)), params);
   const tuning = cg.tuning;
-  const period = estimatePeriod(cg.env, cg.fps);
+  let period = estimatePeriod(cg.env, cg.fps);
+  if (!(period > 2) || !Number.isFinite(period)) period = null;
   let beatTimes = [];
   let bpm = null;
   if (period) {
     bpm = 60 * cg.fps / period;
     const bf = snapBeats(trackBeats(cg.env, period), cg.env, period);
     beatTimes = bf.map(f => (f >= 0 && f < cg.T.length) ? cg.T[f] : f / cg.fps);
+    const shift = params.beatShift || 0;
+    if (shift) beatTimes = beatTimes.map(t => Math.max(0, t + shift));
   }
-  const beatPeriod = period ? period / cg.fps : 0.5;
+  let beatPeriod = period ? period / cg.fps : 0.5;
+  if (!(beatPeriod > 0.05) || !Number.isFinite(beatPeriod)) beatPeriod = 0.5;
   if (beatTimes.length < 2) {
     beatTimes = [];
     for (let t = 0; t < duration; t += beatPeriod) beatTimes.push(t);
   } else {
     // extrapolate to cover whole file
-    while (beatTimes[0] - beatPeriod > 0.05) beatTimes.unshift(beatTimes[0] - beatPeriod);
-    while (beatTimes[beatTimes.length - 1] + beatPeriod < duration - 0.05) beatTimes.push(beatTimes[beatTimes.length - 1] + beatPeriod);
+    let guard = 0;
+    while (beatTimes[0] - beatPeriod > 0.05 && guard++ < 64) beatTimes.unshift(beatTimes[0] - beatPeriod);
+    guard = 0;
+    while (beatTimes[beatTimes.length - 1] + beatPeriod < duration - 0.05 && guard++ < 512) beatTimes.push(beatTimes[beatTimes.length - 1] + beatPeriod);
   }
   // segment boundaries: [0, beats..., duration]
   const bounds = [];
@@ -894,6 +932,16 @@ export function decodeChords(feat, opts = {}) {
       if (qid === '' || qid === 'm') sc += params.triadBonus;
       else if (qid === '7' || qid === 'M7' || qid === 'm7') sc += params.seventhBonus;
       else sc -= params.colorPenalty;
+      // Real guitar triads leak a weak 7th/6th/9th from harmonics. If that
+      // extra tone is not actually present, keep the plain chord.
+      const extraIv = EXTRA_IV[qid];
+      if (extraIv != null && params.extPenalty > 0) {
+        const pc = (tp.root + extraIv) % 12;
+        let mx = 1e-9;
+        for (let i = 0; i < 12; i++) if (c[i] > mx) mx = c[i];
+        const ratio = c[pc] / mx;
+        if (ratio < params.extMin) sc -= params.extPenalty * (params.extMin - ratio) / params.extMin;
+      }
       if (diatonic(tp, key)) sc += params.diatonicBias;
       row[k] = silent ? 0 : sc;
     }

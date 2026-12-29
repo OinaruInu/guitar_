@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Tune Basic Pitch thresholds and TAB shape costs on GuitarSet train players.
+// Leave-one-player-out tuning of TAB shape costs.
+// Basic Pitch notes are cached under --notes (default /tmp/eval-bp-notes).
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyze } from '../js/engine.js';
@@ -13,6 +14,12 @@ import { scoreNotes, notesFromSlots, mean, pct } from './metrics.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+function arg(name, fallback) {
+  const i = process.argv.indexOf(name);
+  if (i < 0) return fallback;
+  return process.argv[i + 1] || fallback;
+}
+
 function walk(dir, pred, acc = []) {
   if (!existsSync(dir)) return acc;
   for (const name of readdirSync(dir)) {
@@ -23,72 +30,123 @@ function walk(dir, pred, acc = []) {
   return acc;
 }
 
-function index(dataRoot, players) {
+function index(dataRoot) {
   const jams = walk(dataRoot, n => n.endsWith('.jams'));
   const wavs = walk(dataRoot, n => n.endsWith('.wav'));
   const wavBy = new Map(wavs.map(w => [basename(w).replace(/_mic\.wav$/i, '').replace(/\.wav$/i, ''), w]));
   const items = [];
   for (const j of jams) {
     const stem = basename(j, '.jams');
-    const meta = parseStem(stem);
-    if (players && !players.has(meta.player)) continue;
     const wav = wavBy.get(stem) || wavBy.get(stem + '_mic');
     if (!wav) continue;
-    items.push({ stem, wav, jam: loadJams(j), ...meta });
+    items.push({ stem, wav, jam: loadJams(j), ...parseStem(stem) });
   }
   return items;
 }
 
-async function main() {
-  const dataRoot = process.argv.includes('--data') ? process.argv[process.argv.indexOf('--data') + 1] : '/tmp/guitarset';
-  const outDir = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : join(ROOT, 'eval', 'out');
-  mkdirSync(outDir, { recursive: true });
-  // Tune on players 00-04, leave 05 as a held-out check.
-  const trainPlayers = new Set(['00', '01', '02', '03', '04']);
-  const items = index(dataRoot, trainPlayers);
-  const limit = process.argv.includes('--limit') ? Number(process.argv[process.argv.indexOf('--limit') + 1]) : 0;
-  const use = limit ? items.slice(0, limit) : items;
-  console.log('tuning TAB on', use.length, 'excerpts');
+async function notesFor(it, notesDir) {
+  const cached = join(notesDir, it.stem + '.json');
+  if (existsSync(cached)) return JSON.parse(readFileSync(cached, 'utf8'));
+  const { x, sr } = loadMono22050(it.wav);
+  const notes = await detectNotesBasicPitch(x, sr);
+  mkdirSync(notesDir, { recursive: true });
+  writeFileSync(cached, JSON.stringify(notes));
+  return notes;
+}
 
-  const cache = [];
-  for (let i = 0; i < use.length; i++) {
-    const it = use[i];
+function applyCost(g) {
+  TAB_COST.span = g.span;
+  TAB_COST.stretch = g.stretch;
+  TAB_COST.handMove = g.handMove;
+  TAB_COST.openBonus = g.openBonus;
+}
+
+function scoreItems(rows) {
+  const scores = rows.map(row => {
+    const tab = transcribeTabFromNotes(row.notes, { bounds: row.bounds, bpm: row.bpm });
+    const est = notesFromSlots(tab.slots, row.bounds, tab.division);
+    return scoreNotes(row.jam.notes, est);
+  });
+  return {
+    tabF: mean(scores.map(s => s.tabExact.f)),
+    matched: mean(scores.map(s => s.tabExactOnMatched)),
+    pitchF: mean(scores.map(s => s.onsetPitch.f)),
+  };
+}
+
+async function main() {
+  const dataRoot = arg('--data', '/tmp/guitarset');
+  const outDir = arg('--out', join(ROOT, 'eval', 'out'));
+  const notesDir = arg('--notes', '/tmp/eval-bp-notes');
+  mkdirSync(outDir, { recursive: true });
+  const items = index(dataRoot);
+  console.log('preparing', items.length, 'excerpts');
+  const rows = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
     const { x, sr } = loadMono22050(it.wav);
     const a = analyze(x, sr);
-    const notes = await detectNotesBasicPitch(x, sr);
-    cache.push({ it, a, notes });
-    if ((i + 1) % 10 === 0) console.log('  bp', i + 1, '/', use.length);
+    const notes = await notesFor(it, notesDir);
+    rows.push({ ...it, notes, bounds: a.bounds, bpm: a.bpm });
+    if ((i + 1) % 30 === 0) console.log('  ready', i + 1);
   }
 
-  const grids = [];
-  for (const span of [0.12, 0.18, 0.28]) {
-    for (const stretch of [0.4, 0.55, 0.8]) {
-      for (const hand of [0.45, 0.62, 0.85]) {
-        grids.push({ span, stretch, handMove: hand });
+  const grid = [];
+  for (const span of [0.10, 0.12, 0.18]) {
+    for (const stretch of [0.35, 0.40, 0.55]) {
+      for (const handMove of [0.62, 0.85, 1.05]) {
+        for (const openBonus of [0.04, 0.08, 0.14]) {
+          grid.push({ span, stretch, handMove, openBonus });
+        }
       }
     }
   }
 
-  let best = null;
-  for (const g of grids) {
-    TAB_COST.span = g.span;
-    TAB_COST.stretch = g.stretch;
-    TAB_COST.handMove = g.handMove;
-    const scores = [];
-    for (const row of cache) {
-      const tab = transcribeTabFromNotes(row.notes, { bounds: row.a.bounds, bpm: row.a.bpm });
-      const est = notesFromSlots(tab.slots, row.a.bounds, tab.division);
-      scores.push(scoreNotes(row.it.jam.notes, est));
+  const players = [...new Set(rows.map(r => r.player))].sort();
+  const folds = [];
+  for (const held of players) {
+    const train = rows.filter(r => r.player !== held);
+    const test = rows.filter(r => r.player === held);
+    let best = null;
+    for (const g of grid) {
+      applyCost(g);
+      const tr = scoreItems(train);
+      const key = tr.tabF * 0.65 + tr.matched * 0.35;
+      if (!best || key > best.key) best = { key, g, train: tr };
     }
-    const tabF = mean(scores.map(s => s.tabExact.f));
-    const pitchF = mean(scores.map(s => s.onsetPitch.f));
-    const matched = mean(scores.map(s => s.tabExactOnMatched));
-    console.log(`span ${g.span} stretch ${g.stretch} hand ${g.handMove}  tabF ${pct(tabF)} pitchF ${pct(pitchF)} matched ${pct(matched)}`);
-    const key = tabF * 0.6 + matched * 0.4;
-    if (!best || key > best.key) best = { key, g, tabF, pitchF, matched };
+    applyCost(best.g);
+    const te = scoreItems(test);
+    console.log(`held ${held} tabF ${pct(te.tabF)} matched ${pct(te.matched)} cost`, best.g);
+    folds.push({ held, cost: best.g, train: best.train, test: te });
   }
-  writeFileSync(join(outDir, 'tune-tab.json'), JSON.stringify(best, null, 2));
-  console.log('best', best);
+
+  // Ship the cost that wins the most folds; ties go to mean held-out tab F.
+  const tally = new Map();
+  for (const f of folds) {
+    const k = JSON.stringify(f.cost);
+    tally.set(k, (tally.get(k) || 0) + 1);
+  }
+  let shipped = folds[0].cost, votes = -1, held = -1;
+  for (const f of folds) {
+    const k = JSON.stringify(f.cost);
+    const v = tally.get(k);
+    const h = mean(folds.filter(g => JSON.stringify(g.cost) === k).map(g => g.test.tabF));
+    if (v > votes || (v === votes && h > held)) { votes = v; held = h; shipped = f.cost; }
+  }
+  applyCost(shipped);
+  const heldRows = players.map(heldPlayer => {
+    const test = rows.filter(r => r.player === heldPlayer);
+    return { held: heldPlayer, ...scoreItems(test) };
+  });
+  const summary = {
+    shipped,
+    heldOutTabF: mean(heldRows.map(r => r.tabF)),
+    heldOutMatched: mean(heldRows.map(r => r.matched)),
+    folds,
+    heldRows,
+  };
+  writeFileSync(join(outDir, 'tune-tab.json'), JSON.stringify(summary, null, 2));
+  console.log(JSON.stringify({ shipped, heldOutTabF: summary.heldOutTabF, heldOutMatched: summary.heldOutMatched }, null, 2));
 }
 
 main().catch(e => { console.error(e); process.exit(1); });

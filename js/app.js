@@ -5,7 +5,7 @@ import {
   exportTabAscii, measureSpans, trimTabBars, barsPerRow, TAB_LABELS,
   slotNotes, packSlot, soundingFretOnString,
 } from './tab.js';
-import { transcribeTabAuto } from './basicPitchTab.js';
+// Basic Pitch loads only when TAB transcription actually runs.
 
 const $ = (id) => document.getElementById(id);
 const TARGET_SR = 22050;
@@ -108,7 +108,7 @@ function runWorker(payload, fallback, onProg) {
     try { w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); }
     catch (e) { w = null; }
     const mainThread = () => setTimeout(() => {
-      try { resolve(fallback()); } catch (err) { reject(err); }
+      Promise.resolve().then(fallback).then(resolve, reject);
     }, 30);
     if (!w) return mainThread();
     let started = false;
@@ -897,7 +897,7 @@ function noteTabProgress(text, p) {
 }
 async function startTabTranscription() {
   if (!song || tabRunning) return;
-  const hasNotes = song.tab && song.tab.slots && song.tab.slots.some(Boolean);
+  const hasNotes = song.tab && song.tab.slots && song.tab.slots.some(s => slotNotes(s).length);
   if (hasNotes && !confirm('採譜し直すと、タブ譜の手直しは消えます。続けますか？')) return;
   let x;
   try { x = await ensureMono(); }
@@ -914,7 +914,10 @@ async function startTabTranscription() {
     const opts = { bounds: song.bounds, bpm: song.bpm, transpose: song.transpose || 0, capo: song.capo || 0 };
     const result = await runWorker(
       { cmd: 'tab', x, sr: TARGET_SR, ...opts },
-      () => transcribeTabAuto(x, TARGET_SR, { ...opts, onProgress: noteTabProgress }),
+      async () => {
+        const { transcribeTabAuto } = await import('./basicPitchTab.js');
+        return transcribeTabAuto(x, TARGET_SR, { ...opts, onProgress: noteTabProgress });
+      },
       noteTabProgress
     );
     song.tab = { division: result.division || 2, slots: result.slots || [], engine: result.engine || 'yin' };

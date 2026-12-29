@@ -424,13 +424,12 @@ export const TAB_COST = {
   fretLin: 0.055,
   fretBase: 0.42,
   highFret: 0.32,
-  handMove: 0.62,
+  handMove: 1.05,
   stringMove: 0.26,
   span: 0.12,
-  stretch: 0.40,
-  openBonus: 0.08,
+  stretch: 0.35,
+  openBonus: 0.04,
 };
-TAB_COST.handMove = 0.85;
 
 function posCost(fret) {
   if (fret <= 0) return TAB_COST.open;

@@ -87,6 +87,11 @@ function candidates() {
   push({ noisyFlat: 0.28, chromaHi: 2100, chromaFade: 1100 });
   push({ noisyFlat: 0.38, chromaHi: 2500, chromaFade: 1400 });
   push({ slashToneRatio: 1.35, slashToneShare: 0.36 });
+  push({ extPenalty: 0.06, extMin: 0.36 });
+  push({ extPenalty: 0.10, extMin: 0.42 });
+  push({ extPenalty: 0.14, extMin: 0.48 });
+  push({ extPenalty: 0.14, extMin: 0.42, triadBonus: 0.03, colorPenalty: 0.04 });
+  push({ extPenalty: 0.12, seventhBonus: -0.02, triadBonus: 0.04 });
   const seen = new Set();
   return out.filter(p => {
     const k = JSON.stringify(p);
