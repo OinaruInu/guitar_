@@ -1,10 +1,13 @@
-import { analyze, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT, QUALITIES, normalizeQual } from './engine.js';
+import { analyze, extractChordFeatures, segments, transposeChord, useFlats, parseChord, liveChord, NOTE_SHARP, NOTE_FLAT, QUALITIES, normalizeQual } from './engine.js';
 import { diagramSVG, capoRanking, voicings } from './chords.js';
 import {
   transcribeTab, fitToInstrument, positionsFor, concertMidi, soundingFret,
   exportTabAscii, measureSpans, trimTabBars, barsPerRow, TAB_LABELS,
   slotNotes, packSlot, soundingFretOnString,
 } from './tab.js';
+import {
+  chordsFromNotes, notesFromTabSlots, fuseChordScores, topCandidatesForBar,
+} from './notechords.js';
 // Basic Pitch loads only when TAB transcription actually runs.
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +16,10 @@ let song = null;          // current song object
 let audioURL = null;
 let audioBlob = null;
 let audioMono = null;     // Float32Array at TARGET_SR, for on-demand TAB
+let audioFeat = null;     // cached chroma features for fusion
 let view = 'chords';
+// Updated after GuitarSet leave-one-player-out. Fusion ships only if it beats audio.
+let SHIP_FUSION = true;
 let segEls = [];          // [{b0,b1,el,bar}]
 let tabCells = [];        // [{index, el, line, bar}]
 let rafId = 0;
@@ -55,13 +61,25 @@ async function saveSong(quiet = false) {
   song.lyrics = $('lyrics').value;
   song.updatedAt = Date.now();
   try {
-    localStorage.setItem('chordapp.song.' + song.id, JSON.stringify(song));
+    const dump = { ...song };
+    delete dump.noteResult;
+    delete dump.fusionPack;
+    delete dump.saved;
+    localStorage.setItem('chordapp.song.' + song.id, JSON.stringify(dump));
   } catch (e) { toast('保存容量が足りません'); return; }
   const ix = loadIndex().filter(s => s.id !== song.id);
   ix.unshift({ id: song.id, name: song.name, updatedAt: song.updatedAt, key: song.key.name, duration: song.duration });
   saveIndex(ix);
   if (audioBlob && !song.hasAudio) {
-    try { await idb.put(song.id, audioBlob); song.hasAudio = true; localStorage.setItem('chordapp.song.' + song.id, JSON.stringify(song)); } catch (e) { console.warn(e); }
+    try {
+      await idb.put(song.id, audioBlob);
+      song.hasAudio = true;
+      const dump = { ...song };
+      delete dump.noteResult;
+      delete dump.fusionPack;
+      delete dump.saved;
+      localStorage.setItem('chordapp.song.' + song.id, JSON.stringify(dump));
+    } catch (e) { console.warn(e); }
   }
   song.saved = true;
   if (!quiet) toast('保存しました');
@@ -140,13 +158,15 @@ async function processAudio(buffer, blob, name, source) {
     const s = {
       id: uid(), name, source, createdAt: Date.now(), updatedAt: Date.now(),
       duration: r.duration, bpm: r.bpm, key: r.key, tuningCents: r.tuningCents,
-      bounds: r.bounds, labels: r.labels, downbeatIndex: r.downbeatIndex, meter: 4,
-      lyrics: '', transpose: 0, capo: 0, hasAudio: false,
+      bounds: r.bounds, labels: r.labels.slice(), audioLabels: r.labels.slice(),
+      downbeatIndex: r.downbeatIndex, meter: 4,
+      lyrics: '', transpose: 0, capo: 0, hasAudio: false, chordSource: 'audio',
     };
     const rank = capoRanking(segments(s.bounds, s.labels), 0);
     s.capo = rank[0].capo;
     setSong(s, blob);
     audioMono = x;
+    audioFeat = extractChordFeatures(x, TARGET_SR);
     toast('解析が完了しました');
   } catch (e) {
     console.error(e);
@@ -279,8 +299,11 @@ function wavBlob(data, sr) {
 // ---------- song view ----------
 function setSong(s, blob) {
   audioMono = null;
+  audioFeat = null;
   tabRunning = false;
   song = s;
+  if (!song.audioLabels) song.audioLabels = (song.labels || []).slice();
+  if (!song.chordSource) song.chordSource = hasTabNotes(song) ? (SHIP_FUSION ? 'fusion' : 'notes') : 'audio';
   song.saved = !!loadIndex().find(x => x.id === s.id);
   audioBlob = blob;
   if (audioURL) URL.revokeObjectURL(audioURL);
@@ -294,7 +317,8 @@ function setSong(s, blob) {
   $('result').hidden = false;
   view = 'chords';
   applyViewDom();
-  render();
+  if (hasTabNotes(song)) refreshNoteChords({ apply: song.chordSource !== 'audio' });
+  else { syncChordSourceUi(); render(); }
   syncChromeMetrics();
   // Instant: a smooth scroll here keeps running into playback and shoves the
   // active chord past the spot placeActive() just chose.
@@ -324,6 +348,7 @@ function render() {
   $('capoHint').textContent = song.capo > 0
     ? `カポ${song.capo}で ${keyName(song.key.tonic + song.transpose - song.capo, song.key.mode)} の押さえ方で弾くと、実際は ${soundKey} で鳴ります。表示は押さえ方です。`
     : 'カポなし（表示は実音）';
+  syncChordSourceUi();
   renderSheet();
   renderDiagrams(segs);
   if (view === 'tab') {
@@ -364,6 +389,16 @@ function renderSheet() {
       const [a, b] = bars[bi];
       const cell = document.createElement('div'); cell.className = 'barc';
       const num = document.createElement('span'); num.className = 'bnum'; num.textContent = bi + 1; cell.appendChild(num);
+      if (barDisagrees(bi, a, b)) {
+        const mark = document.createElement('button');
+        mark.type = 'button';
+        mark.className = 'diffmark';
+        mark.textContent = '!';
+        mark.setAttribute('aria-label', (bi + 1) + '小節は音源とタブ譜の推定が違います。候補を選ぶ');
+        mark.onclick = (ev) => { ev.stopPropagation(); openCandidates(bi, a, b); };
+        cell.appendChild(mark);
+        cell.classList.add('diff');
+      }
       let i = a;
       if (i < 0) { const pad = document.createElement('div'); pad.style.flex = String(-i); cell.appendChild(pad); i = 0; }
       while (i < Math.min(b, n)) {
@@ -638,7 +673,13 @@ $('trDown').onclick = () => { song.transpose = Math.max(-11, song.transpose - 1)
 $('capoUp').onclick = () => { song.capo = Math.min(9, song.capo + 1); retuneTab(); render(); };
 $('capoDown').onclick = () => { song.capo = Math.max(0, song.capo - 1); retuneTab(); render(); };
 $('capoAuto').onclick = () => { song.capo = capoRanking(segments(song.bounds, song.labels), song.transpose)[0].capo; retuneTab(); render(); };
-$('meter').onchange = () => { song.meter = +$('meter').value; render(); };
+$('meter').onchange = () => { song.meter = +$('meter').value; if (hasTabNotes(song)) refreshNoteChords({ apply: song.chordSource !== 'audio' }); else render(); };
+$('chordSource').onchange = () => {
+  if (!song) return;
+  song.chordSource = $('chordSource').value;
+  applyChordSource(true);
+  if (song.saved) saveQuiet();
+};
 const LS_DIAG = 'chordapp.showDiagrams';
 function diagramsPreferred() {
   try {
@@ -654,14 +695,178 @@ $('showDiag').addEventListener('change', () => {
   try { localStorage.setItem(LS_DIAG, $('showDiag').checked ? '1' : '0'); } catch {}
   if (song) renderSheet();
 });
-$('dbLeft').onclick = () => { song.downbeatIndex = Math.max(0, (song.downbeatIndex || 0) - 1); render(); };
-$('dbRight').onclick = () => { song.downbeatIndex = Math.min(song.labels.length - 1, (song.downbeatIndex || 0) + 1); render(); };
+$('dbLeft').onclick = () => { song.downbeatIndex = Math.max(0, (song.downbeatIndex || 0) - 1); if (hasTabNotes(song)) refreshNoteChords({ apply: song.chordSource !== 'audio' }); else render(); };
+$('dbRight').onclick = () => { song.downbeatIndex = Math.min(song.labels.length - 1, (song.downbeatIndex || 0) + 1); if (hasTabNotes(song)) refreshNoteChords({ apply: song.chordSource !== 'audio' }); else render(); };
 $('btnSave').onclick = () => saveSong(false);
 $('btnNew').onclick = () => { $('result').hidden = true; $('audio').pause(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 let autoT = 0;
 $('lyrics').addEventListener('input', () => { if (song) { song.lyrics = $('lyrics').value; if (song.saved) { clearTimeout(autoT); autoT = setTimeout(saveQuiet, 1200); } } });
 $('songName').addEventListener('change', () => { if (song && song.saved) saveQuiet(); });
 function saveQuiet() { saveSong(true); }
+
+// ---------- notes-to-chords / fusion ----------
+function hasTabNotes(s = song) {
+  return !!(s && s.tab && s.tab.slots && s.tab.slots.some(slot => slotNotes(slot).length));
+}
+function defaultChordSource() {
+  if (!hasTabNotes()) return 'audio';
+  return SHIP_FUSION ? 'fusion' : 'audio';
+}
+function syncChordSourceUi() {
+  const sel = $('chordSource');
+  const hint = $('chordSourceHint');
+  const notesOk = hasTabNotes();
+  if (sel) {
+    sel.querySelector('option[value="notes"]').disabled = !notesOk;
+    sel.querySelector('option[value="fusion"]').disabled = !notesOk;
+    const src = (song && song.chordSource) || defaultChordSource();
+    sel.value = (!notesOk && src !== 'audio') ? 'audio' : src;
+  }
+  if (hint) hint.textContent = notesOk
+    ? (SHIP_FUSION ? '組み合わせは音源とタブ譜の音を混ぜます' : '組み合わせは参考用です。既定は音源です')
+    : 'タブ譜を起こすと、タブ譜の音からコードを出せます';
+  const btn = $('btnNotesToChords');
+  if (btn) btn.hidden = !notesOk;
+}
+async function ensureAudioFeat() {
+  if (audioFeat) return audioFeat;
+  const x = await ensureMono();
+  if (!x) return null;
+  audioFeat = extractChordFeatures(x, TARGET_SR);
+  return audioFeat;
+}
+function noteChordOpts() {
+  return {
+    meter: song.meter || 4,
+    downbeatIndex: song.downbeatIndex || 0,
+    bpm: song.bpm,
+    duration: song.duration,
+  };
+}
+function refreshNoteChords({ apply = true } = {}) {
+  if (!song) return;
+  if (!hasTabNotes()) {
+    song.noteResult = null;
+    song.fusionPack = null;
+    if (!song.chordSource || song.chordSource !== 'audio') song.chordSource = 'audio';
+    syncChordSourceUi();
+    if (apply) render();
+    return;
+  }
+  const notes = notesFromTabSlots(song.tab, song.bounds);
+  const opts = noteChordOpts();
+  song.noteResult = chordsFromNotes(notes, song.bounds, opts);
+  if (audioFeat) {
+    const fused = fuseChordScores(audioFeat, song.noteResult.feat, opts);
+    song.fusionPack = { labels: fused.labels, candidates: fused.candidates, key: fused.key };
+  }
+  if (!song.chordSource) song.chordSource = defaultChordSource();
+  syncChordSourceUi();
+  if (apply) applyChordSource(true);
+  else render();
+}
+function applyChordSource(rerender = true) {
+  if (!song) return;
+  let src = song.chordSource || defaultChordSource();
+  if ((src === 'notes' || src === 'fusion') && !hasTabNotes()) src = 'audio';
+  if (src === 'fusion' && !song.fusionPack && song.noteResult) src = SHIP_FUSION ? 'notes' : 'audio';
+  song.chordSource = src;
+  let labels = song.audioLabels || song.labels;
+  if (src === 'notes' && song.noteResult) labels = song.noteResult.labels;
+  else if (src === 'fusion' && song.fusionPack) labels = song.fusionPack.labels;
+  song.labels = labels.slice();
+  if (song.labels.length !== song.bounds.length - 1) {
+    const n = song.bounds.length - 1;
+    const next = song.labels.slice(0, n);
+    while (next.length < n) next.push(next[next.length - 1] || 'N');
+    song.labels = next;
+  }
+  syncChordSourceUi();
+  if (rerender) render();
+}
+function barDisagrees(barIndex, a, b) {
+  if (!song || !song.noteResult || !song.audioLabels) return false;
+  const n = Math.min(song.audioLabels.length, song.noteResult.labels.length);
+  for (let i = Math.max(0, a); i < Math.min(n, b); i++) {
+    const A = song.audioLabels[i], B = song.noteResult.labels[i];
+    const pa = parseChord(A), pb = parseChord(B);
+    const ra = !A || A === 'N' ? 'N' : (pa ? pa.root + ':' + (pa.qual || '') : A);
+    const rb = !B || B === 'N' ? 'N' : (pb ? pb.root + ':' + (pb.qual || '') : B);
+    if (ra !== rb) return true;
+  }
+  return false;
+}
+function barVote(labels, a, b) {
+  const counts = new Map();
+  for (let i = Math.max(0, a); i < Math.min(labels.length, b); i++) {
+    const lab = labels[i] || 'N';
+    counts.set(lab, (counts.get(lab) || 0) + 1);
+  }
+  let best = 'N', n = -1;
+  for (const [k, v] of counts) if (v > n) { best = k; n = v; }
+  return best;
+}
+let candRange = null;
+function openCandidates(barIndex, a, b) {
+  candRange = [Math.max(0, a), Math.min(song.labels.length, b)];
+  const fusion = song.fusionPack;
+  const notes = song.noteResult;
+  const audioLab = barVote(song.audioLabels || song.labels, a, b);
+  const noteLab = notes ? barVote(notes.labels, a, b) : null;
+  const fuseLab = fusion ? barVote(fusion.labels, a, b) : null;
+  const picks = [];
+  const add = (source, label) => {
+    if (!label) return;
+    if (picks.some(p => p.label === label)) return;
+    picks.push({ source, label });
+  };
+  add('組み合わせ', fuseLab);
+  add('タブ譜の音', noteLab);
+  add('音源', audioLab);
+  const extra = topCandidatesForBar(fusion, notes, null, barIndex, {});
+  for (const c of extra) add('候補', c.label);
+  $('candInfo').textContent = `${barIndex + 1}小節目。音源とタブ譜の推定が違います。タップでこの小節に適用します。`;
+  const box = $('candList');
+  box.innerHTML = '';
+  picks.slice(0, 3).forEach(p => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = (p.label === 'N' ? 'N.C.' : show(p.label)) + '（' + p.source + '）';
+    btn.onclick = () => applyCandidate(p.label);
+    box.appendChild(btn);
+  });
+  $('candModal').hidden = false;
+}
+function applyCandidate(label) {
+  if (!candRange) return;
+  const [b0, b1] = candRange;
+  for (let i = b0; i < b1; i++) song.labels[i] = label;
+  $('candModal').hidden = true;
+  render();
+  if (song.saved) saveQuiet();
+}
+$('candClose').onclick = () => { $('candModal').hidden = true; };
+$('candEdit').onclick = () => {
+  $('candModal').hidden = true;
+  if (candRange) openEditor(candRange[0], candRange[1]);
+};
+$('candModal').addEventListener('click', (e) => { if (e.target === $('candModal')) $('candModal').hidden = true; });
+async function estimateChordsFromTab() {
+  if (!song) return;
+  if (!hasTabNotes()) { toast('先にタブ譜を起こすか、音符を入れてください'); return; }
+  progress('タブ譜の音からコードを推定中…', 0.2);
+  try {
+    await ensureAudioFeat();
+    if (!song.chordSource || song.chordSource === 'audio') song.chordSource = defaultChordSource();
+    refreshNoteChords({ apply: true });
+    toast('タブ譜からコードを推定しました');
+  } catch (e) {
+    console.error(e);
+    toast('コード推定に失敗しました');
+  } finally {
+    $('progress').hidden = true;
+  }
+}
 
 // ---------- editor ----------
 let editRange = null;
@@ -922,6 +1127,11 @@ async function startTabTranscription() {
     );
     song.tab = { division: result.division || 2, slots: result.slots || [], engine: result.engine || 'yin' };
     ensureTabGrid();
+    try {
+      await ensureAudioFeat();
+      song.chordSource = defaultChordSource();
+      refreshNoteChords({ apply: true });
+    } catch (err) { console.warn(err); }
     const n = song.tab.slots.reduce((s, slot) => s + slotNotes(slot).length, 0);
     const grid = song.tab.division === 4 ? '16分' : '8分';
     const how = result.engine === 'basic-pitch' ? 'モデル採譜' : '従来の単音採譜';
@@ -1207,6 +1417,7 @@ function commitTabEdit() {
   prev.push({ midi, string: tabEdit.string, lock: true });
   song.tab.slots[tabEdit.index] = packSlot(prev);
   const keep = tabEdit.index;
+  refreshNoteChords({ apply: song.chordSource !== 'audio' });
   renderTab();
   lastTab = -1;
   highlightTab($('audio').currentTime || 0);
@@ -1218,6 +1429,7 @@ function commitTabEdit() {
 $('viewChords').onclick = () => setView('chords');
 $('viewTab').onclick = () => setView('tab');
 $('btnTranscribe').onclick = () => startTabTranscription();
+$('btnNotesToChords').onclick = () => estimateChordsFromTab();
 $('btnTabExport').onclick = () => {
   if (!song || !song.tab) { toast('まだタブ譜がありません'); return; }
   $('expText').value = exportTabText();
@@ -1246,6 +1458,7 @@ $('tabDelete').onclick = () => {
   const remain = slotNotes(song.tab.slots[tabEdit.index]).filter(n => n.string !== tabEdit.string);
   song.tab.slots[tabEdit.index] = packSlot(remain);
   $('tabModal').hidden = true;
+  refreshNoteChords({ apply: song.chordSource !== 'audio' });
   renderTab();
   if (song.saved) saveQuiet();
 };
@@ -1260,4 +1473,4 @@ window.addEventListener('resize', () => {
 // ---------- service worker ----------
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 // expose for debugging/tests
-window.__chordapp = { get song() { return song; }, exportText, exportTabText, processAudio, decode, setSong };
+window.__chordapp = { get song() { return song; }, exportText, exportTabText, processAudio, decode, setSong, refreshNoteChords, estimateChordsFromTab };

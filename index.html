@@ -85,6 +85,15 @@
         <button class="step sm" id="dbLeft">◀</button>
         <button class="step sm" id="dbRight">▶</button>
       </div>
+      <div class="ctl" id="chordSourceRow">
+        <span class="lbl">コード</span>
+        <select id="chordSource" aria-label="コードの推定元">
+          <option value="audio">音源</option>
+          <option value="notes">タブ譜の音</option>
+          <option value="fusion">組み合わせ</option>
+        </select>
+        <span class="sub" id="chordSourceHint">タブ譜があると組み合わせを使えます</span>
+      </div>
     </div>
 
     <div class="card" id="sheetCard">
@@ -103,6 +112,9 @@
         <div class="sheettop">
           <h2>タブ譜 <small class="sub">マスをタップで編集</small></h2>
           <button type="button" id="btnTranscribe" class="primary">タブ譜を起こす</button>
+        </div>
+        <div class="row tabactions">
+          <button type="button" id="btnNotesToChords">タブ譜からコードを推定</button>
         </div>
         <p id="tabStatus" class="hint">音源からメロディやリフを採譜します。コード解析の速さはそのままです。</p>
         <div id="tabSheet" class="tabsheet"></div>
@@ -186,6 +198,19 @@
       <button id="expShare">共有</button>
       <button id="expDl">ダウンロード</button>
       <button id="expClose" class="ghost">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<!-- chord candidate picker (audio / notes disagree) -->
+<div id="candModal" class="modal" hidden>
+  <div class="sheetbox">
+    <h3>コードの候補</h3>
+    <p class="sub" id="candInfo"></p>
+    <div id="candList" class="chips"></div>
+    <div class="row">
+      <button type="button" id="candEdit" class="ghost">自分で編集</button>
+      <button type="button" id="candClose" class="ghost">閉じる</button>
     </div>
   </div>
 </div>
