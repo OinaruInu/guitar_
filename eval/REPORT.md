@@ -62,6 +62,7 @@ String/fret exact match stays well below pitch F: several fingerings can sound t
 Bundle: vendored `tf.fesm.min.js` is 1.1 MB; Basic Pitch weights are 0.9 MB. Loaded only when TAB transcription runs.
 iPhone Safari: the worker uses the CPU backend. WebGL is tried only on the main thread. WASM is not vendored because that backend expects a bundler. If the model fails, the YIN tracker runs.
 Headless Chrome at 390×844: 0 JS errors, 0 horizontal overflow, chord view and TAB view both rendered. A 22 s excerpt took about 116 s to TAB on the CPU backend.
+Phase 4 headless check at 390×844: 0 JS errors, 0 horizontal overflow, chord-source control and notes-based sheet rendered.
 
 ## Phase 3 — chord search
 
@@ -78,15 +79,62 @@ Those CV weights are **not** shipped. They drop the synthetic novel-chord set fr
 
 No separate neural chord model was shipped: the DSP change that helps GuitarSet full-label accuracy is the same change that breaks the synthetic extension tests.
 
+## Phase 4 — notes-to-chords and fusion
+
+`js/notechords.js` builds a duration-, velocity-, and meter-weighted pitch-class profile per beat, plus a bass profile from the lowest notes. Templates use the same qualities as `engine.js`. Sparse melody pools nearby beats, applies a diatonic / progression prior, and keeps a ranked candidate list per bar.
+
+Scores below use the audio engine's beat grid and the instructed lead-sheet labels. Notes-to-chords parameters were hand-set. Fusion weight was chosen by leave-one-player-out CV on the 6 players.
+
+### Comp chords
+
+| system | root | majmin | full |
+| --- | --- | --- | --- |
+| audio only | 76.9% | 69.2% | 46.2% |
+| (a) ground-truth comp notes | 78.8% | 74.8% | 53.4% |
+| (b) Basic Pitch comp notes | 75.9% | 71.9% | 55.4% |
+| (d) fusion, held-out, GT notes (w_notes 0.5) | 80.3% | 76.1% | 57.9% |
+| (d) fusion, held-out, Basic Pitch notes (w_notes 0.4) | 79.1% | 74.2% | 58.0% |
+
+Fusion with Basic Pitch notes beats audio-only on held-out players (full 46.2% → 58.0%), so the app ships **組み合わせ** as the default once TAB notes exist. Mix: `0.6 * audio score + 0.4 * note score` per beat, then the existing Viterbi.
+
+Ground-truth notes are an upper bound: the transcription already contains the played chord tones. Basic Pitch notes lose some root accuracy versus audio (75.9% vs 76.9%) but recover more of the full label (55.4% vs 46.2%), which is why the mix helps extensions more than roots.
+
+### (c) Solo / melody-only harmonization
+
+Solo excerpts, ground-truth melody notes only:
+
+| | root | majmin | full | top-3 majmin |
+| --- | --- | --- | --- | --- |
+| notes-to-chords | 28.1% | 20.7% | 12.9% | 39.3% |
+
+A single melody line does not name the chord. Top-3 is the more honest readout; the sheet still shows one label, and the disagreement marker offers the other candidates.
+
+### Leave-one-player-out fusion (Basic Pitch notes)
+
+| held-out player | notes weight | audio full | fused full |
+| --- | --- | --- | --- |
+| 00 | 0.4 | 57.4% | 64.7% |
+| 01 | 0.4 | 56.0% | 74.4% |
+| 02 | 0.3 | 51.8% | 69.7% |
+| 03 | 0.3 | 36.7% | 46.0% |
+| 04 | 0.4 | 35.7% | 46.6% |
+| 05 | 0.4 | 39.6% | 46.9% |
+
+Shipped notes weight is 0.4, the value that won on the mean of the six training folds.
+
 ## Runtime (Node)
 
 - 3-minute tiled track, `analyze()`: 6.7 s (tfjs not involved). Synthetic 3-minute mix in `test/eval.mjs`: 7.3 s.
 - Same 3-minute track, Basic Pitch + TAB on `@tensorflow/tfjs-node`: 43 s.
 - Mean GuitarSet excerpt `analyze()`: 1.14 s.
+- Notes-to-chords on one GuitarSet comp excerpt: 8 ms. Fusion decode on the same excerpt: 10 ms. The cost is the note list, not a second audio pass.
+- Mean GuitarSet excerpt Basic Pitch (`@tensorflow/tfjs-node`): about 2.5 s. Full notes-to-chords eval (360 excerpts + fusion CV): 2453 s.
 
 ## Limitations
 
 GuitarSet is solo acoustic guitar. Band mixes, vocals, and distorted electric guitar are not covered. A useful next set would be licensed multitrack or mixed-band recordings with chord, beat, and guitar-note labels, for example a CC-BY mix of singer-songwriter guitar plus vocal.
+
+Notes-to-chords follows the TAB the user has, including hand edits. If Basic Pitch misses chord tones, the note profile is thin and fusion leans on the audio score. Melody-only solo lines stay weak on top-1; use the ranked candidates. Slash bass from notes is conservative and is not the main gain.
 
 ## How to rerun
 
@@ -97,6 +145,7 @@ node eval/run.mjs --data eval/data/guitarset --out eval/out --mode all --tab yin
 node eval/run.mjs --data eval/data/guitarset --out eval/out --mode tab --tab basicpitch
 node eval/tune.mjs --data eval/data/guitarset --out eval/out
 node eval/tuneTab.mjs --data eval/data/guitarset --out eval/out --notes /tmp/eval-bp-notes
+node eval/notesChords.mjs --data eval/data/guitarset --out eval/out --bp-cache /tmp/eval-bp-notes
 ```
 
 ## Credits

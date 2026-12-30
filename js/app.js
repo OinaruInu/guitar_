@@ -317,8 +317,12 @@ function setSong(s, blob) {
   $('result').hidden = false;
   view = 'chords';
   applyViewDom();
-  if (hasTabNotes(song)) refreshNoteChords({ apply: song.chordSource !== 'audio' });
-  else { syncChordSourceUi(); render(); }
+  if (hasTabNotes(song)) {
+    refreshNoteChords({ apply: song.chordSource !== 'audio' });
+    if (audioBlob || audioMono) {
+      ensureAudioFeat().then(() => refreshNoteChords({ apply: song.chordSource !== 'audio' })).catch(() => {});
+    }
+  } else { syncChordSourceUi(); render(); }
   syncChromeMetrics();
   // Instant: a smooth scroll here keeps running into playback and shoves the
   // active chord past the spot placeActive() just chose.

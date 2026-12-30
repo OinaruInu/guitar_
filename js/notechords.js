@@ -32,8 +32,8 @@ export const DEFAULT_NOTE_PARAMS = {
   beta: 28,
   passingScale: 0.35,
   sparsePcs: 2.15,
-  fusionNotes: 0.42,
-  fusionAudio: 0.58,
+  fusionNotes: 0.4,
+  fusionAudio: 0.6,
 };
 
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];

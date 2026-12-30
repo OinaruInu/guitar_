@@ -41,6 +41,7 @@ node eval/download.mjs
 node eval/run.mjs --data eval/data/guitarset --out eval/out --mode all --tab yin
 node eval/run.mjs --data eval/data/guitarset --out eval/out --mode tab --tab basicpitch
 node eval/tune.mjs --data eval/data/guitarset --out eval/out
+node eval/notesChords.mjs --data eval/data/guitarset --out eval/out --bp-cache /tmp/eval-bp-notes
 ```
 
 Numbers and error causes are in `eval/REPORT.md`.
