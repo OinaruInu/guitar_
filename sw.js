@@ -1,9 +1,9 @@
 // network-first with offline fallback cache
-const CACHE = 'chordapp-v6';
+const CACHE = 'chordapp-v7';
 const ASSETS = [
   './', 'index.html', 'style.css',
   'js/app.js', 'js/engine.js', 'js/chords.js', 'js/tab.js', 'js/worker.js',
-  'js/basicPitchTab.js', 'js/bpNodeInference.js',
+  'js/basicPitchTab.js', 'js/bpNodeInference.js', 'js/notechords.js',
   'vendor/tfjs/tf.fesm.min.js',
   'vendor/basic-pitch/inference.js', 'vendor/basic-pitch/toMidi.js',
   'vendor/basic-pitch/model/model.json', 'vendor/basic-pitch/model/group1-shard1of1.bin',

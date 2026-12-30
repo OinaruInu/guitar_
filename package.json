@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Optional Node deps for GuitarSet evaluation. The browser app has no build step.",
   "scripts": {
-    "test": "node test/voicings.mjs && node test/eval.mjs && node test/tab.mjs",
+    "test": "node test/voicings.mjs && node test/eval.mjs && node test/tab.mjs && node test/notechords.mjs",
     "eval:download": "node eval/download.mjs",
     "eval": "node eval/run.mjs"
   },

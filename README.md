@@ -15,12 +15,18 @@ Static PWA, no build step and no backend. Everything runs in the browser.
 - `js/basicPitchTab.js`: Spotify Basic Pitch (Apache 2.0) for polyphonic TAB. TensorFlow.js and the
   model live under `vendor/` and load only when the TAB view runs. If the model fails, the YIN
   tracker in `js/tab.js` is used.
+- `js/notechords.js`: chords from a note list (TAB or transcription). Per-beat pitch-class profiles
+  weighted by duration, velocity, and metric position, a bass profile from the lowest notes, the
+  same chord vocabulary as the audio engine, key estimate, and Viterbi. Sparse melody uses a
+  harmony prior and returns ranked candidates per bar. Fusion mixes audio and note scores before
+  Viterbi when that mix beats audio-only on held-out GuitarSet players.
 - `js/app.js`: UI (file upload, mic recording, sheet, voicing picker, playback highlight, edit, transpose/capo, save/load, export)
 - `js/worker.js`: runs analysis and TAB off the main thread
 - `test/voicings.mjs`: checks every generated grip. Run: `node test/voicings.mjs`
 - `test/eval.mjs`: synthesizes guitar-like chord progressions in Node and scores the engine.
   Run: `node test/eval.mjs`
 - `test/tab.mjs`: synthetic TAB checks. Run: `node test/tab.mjs`
+- `test/notechords.mjs`: notes-to-chords and fusion checks. Run: `node test/notechords.mjs`
 - `eval/`: GuitarSet evaluation harness. Dataset audio is downloaded locally and is not committed.
 
 ## Real-data evaluation
@@ -35,6 +41,7 @@ node eval/download.mjs
 node eval/run.mjs --data eval/data/guitarset --out eval/out --mode all --tab yin
 node eval/run.mjs --data eval/data/guitarset --out eval/out --mode tab --tab basicpitch
 node eval/tune.mjs --data eval/data/guitarset --out eval/out
+node eval/notesChords.mjs --data eval/data/guitarset --out eval/out --bp-cache /tmp/eval-bp-notes
 ```
 
 Numbers and error causes are in `eval/REPORT.md`.

@@ -614,6 +614,10 @@ function buildTemplates(params = DEFAULT_ENGINE_PARAMS) {
 }
 let TEMPLATES = buildTemplates();
 
+export function getChordTemplates(params) {
+  return params ? buildTemplates(params) : TEMPLATES;
+}
+
 // ---------- Key ----------
 const KK_MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const KK_MIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
@@ -635,7 +639,7 @@ export function estimateKey(chromaSum) {
   return best;
 }
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
-function diatonic(tpl, key) {
+export function diatonic(tpl, key) {
   const majTonic = key.mode === 'major' ? key.tonic : (key.tonic + 3) % 12;
   const scale = new Set(MAJOR_SCALE.map(s => (s + majTonic) % 12));
   if (tpl.pcs.every(p => scale.has(p))) return true;
@@ -800,6 +804,52 @@ function spellChord(root, qi, bb, flats, params = ENGINE_PARAMS) {
   return chordName(root, qi, flats, bass);
 }
 
+// Viterbi over per-beat score rows. Last column of each row is the N state.
+export function viterbiDecode(S, { beta = 30, switchCost = 4 } = {}) {
+  const nSeg = S.length;
+  if (!nSeg) return [];
+  const K = S[0].length - 1;
+  let prev = new Float64Array(K + 1), cur = new Float64Array(K + 1);
+  const bp = [];
+  for (let k = 0; k <= K; k++) prev[k] = beta * S[0][k];
+  for (let s = 1; s < nSeg; s++) {
+    let bestK = 0; for (let k = 1; k <= K; k++) if (prev[k] > prev[bestK]) bestK = k;
+    const back = new Int16Array(K + 1);
+    for (let k = 0; k <= K; k++) {
+      const stay = prev[k], move = prev[bestK] - switchCost;
+      if (stay >= move) { cur[k] = stay; back[k] = k; } else { cur[k] = move; back[k] = bestK; }
+      cur[k] += beta * S[s][k];
+    }
+    bp.push(back);
+    const t = prev; prev = cur; cur = t;
+  }
+  let last = 0; for (let k = 1; k <= K; k++) if (prev[k] > prev[last]) last = k;
+  const path = new Array(nSeg); path[nSeg - 1] = last;
+  for (let s = nSeg - 1; s > 0; s--) path[s - 1] = bp[s - 1][path[s]];
+  return path;
+}
+
+export function rankScoreRow(row, templates, flats, n = 3) {
+  const K = templates.length;
+  const idx = [];
+  for (let k = 0; k < K; k++) idx.push(k);
+  idx.sort((a, b) => row[b] - row[a]);
+  const out = [];
+  const seen = new Set();
+  for (const k of idx) {
+    const tp = templates[k];
+    const name = chordName(tp.root, tp.q, flats, null);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({ label: name, score: row[k], root: tp.root, q: tp.q });
+    if (out.length >= n) break;
+  }
+  if (row[K] > (out[0] ? out[0].score : -Infinity) && !out.some(c => c.label === 'N')) {
+    out.push({ label: 'N', score: row[K], root: null, q: null });
+  }
+  return out.slice(0, n);
+}
+
 // ---------- Main analysis ----------
 export function extractChordFeatures(x, sr, opts = {}) {
   const params = P(opts);
@@ -883,18 +933,15 @@ export function extractChordFeatures(x, sr, opts = {}) {
   };
 }
 
-export function decodeChords(feat, opts = {}) {
+export function scoreChordSegments(feat, opts = {}) {
   const params = P(opts);
-  const templates = opts.params ? buildTemplates(params) : TEMPLATES;
-  const prog = opts.onProgress || (() => {});
-  const { duration, sr, bpm, tuning, beatTimes, bounds, segC, segB, segE } = feat;
+  const templates = opts.templates || (opts.params ? buildTemplates(params) : TEMPLATES);
+  const { bounds, segC, segB, segE } = feat;
   const nSeg = bounds.length - 1;
   const total = new Float64Array(12);
   segC.forEach(c => { for (let i = 0; i < 12; i++) total[i] += c[i]; });
-  const key = estimateKey(Array.from(total));
+  const key = opts.key ? { ...opts.key } : estimateKey(Array.from(total));
   const maxE = Math.max(...segE, 1e-9);
-
-  prog('コード進行を推定中…', 0.85);
   const K = templates.length; // + N
   const S = [];
   for (let s = 0; s < nSeg; s++) {
@@ -948,28 +995,26 @@ export function decodeChords(feat, opts = {}) {
     row[K] = silent ? 1 : params.nScore;
     S.push(row);
   }
+  return { S, key, K, templates, maxE, params };
+}
+
+export function decodeFromScores(feat, scored, opts = {}) {
+  const params = scored.params || P(opts);
+  const templates = scored.templates;
+  const prog = opts.onProgress || (() => {});
+  const { duration, sr, bpm, tuning, beatTimes, bounds, segB, segE } = feat;
+  const nSeg = bounds.length - 1;
+  const key = { ...scored.key };
+  const K = scored.K;
+  const S = scored.S;
+  const maxE = scored.maxE != null ? scored.maxE : Math.max(...segE, 1e-9);
+
   // Viterbi
   // A higher switch cost keeps a chord steady through a noisy beat. One clear
   // beat (score gap ~0.2) still pays the cost, so real changes including
   // secondary dominants are not stuck on the previous chord.
   const beta = opts.beta || params.beta, sw = opts.switchCost || params.switchCost;
-  let prev = new Float64Array(K + 1), cur = new Float64Array(K + 1);
-  const bp = [];
-  for (let k = 0; k <= K; k++) prev[k] = beta * S[0][k];
-  for (let s = 1; s < nSeg; s++) {
-    let bestK = 0; for (let k = 1; k <= K; k++) if (prev[k] > prev[bestK]) bestK = k;
-    const back = new Int16Array(K + 1);
-    for (let k = 0; k <= K; k++) {
-      const stay = prev[k], move = prev[bestK] - sw;
-      if (stay >= move) { cur[k] = stay; back[k] = k; } else { cur[k] = move; back[k] = bestK; }
-      cur[k] += beta * S[s][k];
-    }
-    bp.push(back);
-    const t = prev; prev = cur; cur = t;
-  }
-  let last = 0; for (let k = 1; k <= K; k++) if (prev[k] > prev[last]) last = k;
-  const path = new Array(nSeg); path[nSeg - 1] = last;
-  for (let s = nSeg - 1; s > 0; s--) path[s - 1] = bp[s - 1][path[s]];
+  const path = viterbiDecode(S, { beta, switchCost: sw });
 
   // refine key using the detected chords (diatonic coverage + tonic chord weight)
   {
@@ -1009,22 +1054,29 @@ export function decodeChords(feat, opts = {}) {
   }
 
   // downbeat phase (assume 4/4): choose phase where chord changes land most often
-  const startIdx = bounds[0] === 0 && beatTimes[0] > 0.05 ? 1 : 0; // seg index of first real beat
+  const startIdx = bounds[0] === 0 && beatTimes && beatTimes[0] > 0.05 ? 1 : 0; // seg index of first real beat
   const phaseScore = [0, 0, 0, 0];
   for (let s = startIdx + 1; s < nSeg; s++) {
     if (labels[s] !== labels[s - 1]) phaseScore[(s - startIdx) % 4] += 1;
     // bass weight as tie-breaker
-    phaseScore[(s - startIdx) % 4] += 0.001 * segE[s] / maxE;
+    phaseScore[(s - startIdx) % 4] += 0.001 * (segE[s] || 0) / maxE;
   }
   let phase = 0; for (let p = 1; p < 4; p++) if (phaseScore[p] > phaseScore[phase]) phase = p;
 
   prog('完了', 1);
   return {
     duration, sr, bpm: bpm ? Math.round(bpm * 10) / 10 : null,
-    tuningCents: Math.round(tuning * 100),
+    tuningCents: Math.round((tuning || 0) * 100),
     key: { tonic: key.tonic, mode: key.mode, name: (flats ? NOTE_FLAT : NOTE_SHARP)[key.tonic] + (key.mode === 'minor' ? 'm' : '') },
-    bounds, labels, downbeatIndex: startIdx + phase,
+    bounds, labels, downbeatIndex: startIdx + phase, path, S, K, templates, flats,
   };
+}
+
+export function decodeChords(feat, opts = {}) {
+  const prog = opts.onProgress || (() => {});
+  prog('コード進行を推定中…', 0.85);
+  const scored = scoreChordSegments(feat, opts);
+  return decodeFromScores(feat, scored, opts);
 }
 
 export function analyze(x, sr, opts = {}) {

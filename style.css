@@ -57,6 +57,8 @@ select{padding:6px 8px;border-radius:8px;border:1px solid var(--line);background
 .bars{flex:1;min-width:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-left:2px solid var(--ink)}
 .barc{display:flex;border-right:2px solid var(--ink);min-height:44px;position:relative;min-width:0;max-width:100%}
 .bnum{position:absolute;top:1px;left:3px;font-size:9px;color:var(--sub);z-index:1}
+button.diffmark{position:absolute;top:1px;right:2px;z-index:2;width:16px;height:16px;padding:0;border:none;border-radius:8px;background:var(--accent);color:#fff;font-size:11px;font-weight:800;line-height:16px;text-align:center}
+.seg.alt .seg-name::after{content:" ▾";font-size:10px;color:var(--accent);font-weight:700}
 .seg{display:flex;align-items:center;padding:12px 2px 4px 5px;font-weight:700;font-size:16px;cursor:pointer;border-radius:6px;overflow:hidden;white-space:nowrap;min-width:0;max-width:100%;scroll-margin-top:var(--follow-top,240px);scroll-margin-bottom:var(--follow-bottom,28px)}
 .seg.cont{opacity:.35;font-weight:500}
 .seg.nc{color:var(--sub);font-weight:400;font-size:12px}
