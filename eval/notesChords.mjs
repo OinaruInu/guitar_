@@ -195,7 +195,7 @@ async function main() {
       rec.soloSparse = mel.sparse;
     }
 
-    rec.feat = feat;
+    if (it.mode === 'comp') rec.feat = feat;
     rec.audioLabels = audio.labels;
     rec.bounds = audio.bounds;
     rec.ref = ref;

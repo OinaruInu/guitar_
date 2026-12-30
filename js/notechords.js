@@ -205,6 +205,29 @@ export function extractNoteFeatures(notes, bounds, opts = {}) {
   const meanPcs = uniquePcs.length ? uniquePcs.reduce((a, b) => a + b, 0) / uniquePcs.length : 0;
   const meanPoly = polyN ? polySum / polyN : 0;
   const sparse = meanPcs < params.sparsePcs || meanPoly < 1.6;
+  // Melody lines put one pitch class on a beat. Pool a short window so a bar
+  // of chord tones can vote together, while the current beat stays loudest.
+  if (sparse && nSeg) {
+    const pooledC = segC.map((c, i) => {
+      const out = new Float64Array(12);
+      for (let k = Math.max(0, i - 2); k <= Math.min(nSeg - 1, i + 2); k++) {
+        const w = k === i ? 1 : (Math.abs(k - i) === 1 ? 0.62 : 0.38);
+        for (let p = 0; p < 12; p++) out[p] += w * segC[k][p];
+      }
+      l2norm(out);
+      return out;
+    });
+    const pooledB = segB.map((c, i) => {
+      const out = new Float64Array(12);
+      for (let k = Math.max(0, i - 2); k <= Math.min(nSeg - 1, i + 2); k++) {
+        const w = k === i ? 1 : 0.45;
+        for (let p = 0; p < 12; p++) out[p] += w * segB[k][p];
+      }
+      l2norm(out);
+      return out;
+    });
+    for (let i = 0; i < nSeg; i++) { segC[i] = pooledC[i]; segB[i] = pooledB[i]; }
+  }
   const beatTimes = bounds && bounds.length > 2 ? bounds.slice(1, -1) : [];
   return {
     duration, sr: opts.sr || 22050, bpm: opts.bpm || null, tuning: 0,
@@ -444,10 +467,21 @@ export function chordsFromNotes(notes, bounds, opts = {}) {
   const path = viterbiDecode(S, { beta: scored.params.beta, switchCost: sw });
   const key = refineKeyFromPath(path, scored.templates, scored.K, feat.bounds, { ...scored.key });
   const flats = useFlats(key);
-  const labels = labelsFromPath(feat, path, scored.templates, scored.K, flats, scored.params);
+  let labels = labelsFromPath(feat, path, scored.templates, scored.K, flats, scored.params);
   const candidates = barCandidates(S, scored.templates, flats, {
     downbeatIndex: opts.downbeatIndex || 0, meter: opts.meter || 4, n: 3,
   });
+  // Sparse melody rarely supports a mid-bar chord change. Hold the bar winner
+  // unless a beat is silent.
+  if (feat.sparse) {
+    for (const bar of candidates) {
+      const lab = bar.candidates[0] ? bar.candidates[0].label : null;
+      if (!lab) continue;
+      for (let i = bar.beatStart; i < bar.beatEnd && i < labels.length; i++) {
+        if (labels[i] !== 'N') labels[i] = lab;
+      }
+    }
+  }
   return {
     duration: feat.duration,
     bpm: feat.bpm,
